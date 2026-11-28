@@ -15,7 +15,7 @@ import { getSmtpConfig } from '../smtpRepository.js';
 import { getDeviceNameByImei, getDeviceNameByRowKey, getDeviceNamesView } from '../deviceNamesRepository.js';
 import { listGruposEquipos } from '../gruposEquiposRepository.js';
 import { loadCurrentDispositivos } from '../dashboard/fleetStore.js';
-import { fechaCorta, graficaHoras, textoMuestraAlerta } from './consultaEquipo.js';
+import { fechaCorta, graficaHoras, imagenDatosRelevantes } from './consultaEquipo.js';
 import { horaConversada, relatoParaGrupo } from './analisisChat.js';
 import { decisionDeAlerta, horasTexto, marcaCobertura, textoCoberturaInestable } from './cobertura.js';
 import { leerAjustesWa } from './ajustes.js';
@@ -670,9 +670,8 @@ export async function evaluarAvisosGrupoWhatsapp(dispositivos, now = new Date())
       const fase = faseDeHoras(horas);
       const equipo = equipoParaGrafica(dispositivo, indice);
       const nombre = nombreVisible(equipo.nombre);
-      const relatoBase = condicion.kind === 'fuera_linea'
-        ? textoCoberturaInestable(since, now)
-        : (await relatoParaGrupo(equipo).catch(() => ({ texto: '' }))).texto;
+      const relatoBase = (await relatoParaGrupo(equipo, { alertaAutomatica: true }).catch(() => ({ texto: '' }))).texto
+        || (condicion.kind === 'fuera_linea' ? textoCoberturaInestable(since, now) : '');
       const extra = textoFase(fase);
       const relato = conOperacionesCliente(extra ? `${relatoBase}\n${extra}` : relatoBase);
       const menciones = (cfg.menciones || []).filter((jid) => String(jid).includes('@'));
@@ -732,14 +731,17 @@ export async function evaluarAvisosGrupoWhatsapp(dispositivos, now = new Date())
         media: grafica.media,
         mentions: menciones.length ? menciones : undefined,
       });
-      const muestra = await textoMuestraAlerta(equipo).catch(() => '');
-      if (muestra) {
-        anotarHistorialGrupo(cfg.jid, muestra, 'alerta');
-        encolarTexto(cfg.jid, muestra, {
-          esAlerta: true,
-          telefono: cfg.jid,
-          tipo: 'alerta_grupo',
-        });
+      if (condicion.kind === 'fuera_rango' || condicion.kind === 'apagado') {
+        const tabla = await imagenDatosRelevantes(equipo).catch(() => null);
+        if (tabla?.media) {
+          anotarHistorialGrupo(cfg.jid, tabla.texto, 'alerta');
+          encolarTexto(cfg.jid, tabla.texto, {
+            esAlerta: true,
+            telefono: cfg.jid,
+            tipo: 'alerta_grupo',
+            media: tabla.media,
+          });
+        }
       }
     }
   }
@@ -867,9 +869,8 @@ export async function enviarAlertaGrupoManual({ jid, rowKey }) {
   const equipo = equipoParaGrafica(dispositivo, indice);
   const nombre = nombreVisible(equipo.nombre);
   const since = condicion.since;
-  const relatoBase = condicion.kind === 'fuera_linea'
-    ? textoCoberturaInestable(since, now)
-    : (await relatoParaGrupo(equipo).catch(() => ({ texto: '' }))).texto;
+  const relatoBase = (await relatoParaGrupo(equipo, { alertaAutomatica: true }).catch(() => ({ texto: '' }))).texto
+    || (condicion.kind === 'fuera_linea' ? textoCoberturaInestable(since, now) : '');
   const relato = conOperacionesCliente(`Envío manual del superadmin.\n${relatoBase}`);
   const menciones = (cfg.menciones || []).filter((id) => String(id).includes('@'));
   const grafica = await graficaHoras(equipo, 12, { titulo: '12 h' }).catch(() => null);
@@ -888,14 +889,17 @@ export async function enviarAlertaGrupoManual({ jid, rowKey }) {
       media: grafica.media,
       mentions: menciones.length ? menciones : undefined,
     });
-    const muestra = await textoMuestraAlerta(equipo).catch(() => '');
-    if (muestra) {
-      anotarHistorialGrupo(cfg.jid, muestra, 'manual');
-      encolarTexto(cfg.jid, muestra, {
-        esAlerta: true,
-        telefono: cfg.jid,
-        tipo: 'alerta_grupo',
-      });
+    if (condicion.kind === 'fuera_rango' || condicion.kind === 'apagado') {
+      const tabla = await imagenDatosRelevantes(equipo).catch(() => null);
+      if (tabla?.media) {
+        anotarHistorialGrupo(cfg.jid, tabla.texto, 'manual');
+        encolarTexto(cfg.jid, tabla.texto, {
+          esAlerta: true,
+          telefono: cfg.jid,
+          tipo: 'alerta_grupo',
+          media: tabla.media,
+        });
+      }
     }
   }
   const avisos = leerAvisos();
@@ -1486,6 +1490,19 @@ async function enviarGraficaElegida(jid, autor, ficha) {
     media: grafica.media,
     mentions: autor && autor.includes('@') ? [autor] : undefined,
   });
+  const condicion = condicionDe(equipo, new Date());
+  if (condicion?.kind === 'fuera_rango' || condicion?.kind === 'apagado') {
+    const tabla = await imagenDatosRelevantes(equipo).catch(() => null);
+    if (tabla?.media) {
+      anotarHistorialGrupo(jid, tabla.texto, 'grafica');
+      encolarTexto(jid, tabla.texto, {
+        esAlerta: false,
+        telefono: jid,
+        tipo: 'grafica_grupo',
+        media: tabla.media,
+      });
+    }
+  }
 }
 
 function guardarCharla(jid, autor, opciones) {

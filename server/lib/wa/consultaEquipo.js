@@ -330,6 +330,179 @@ export async function textoUltimos20(e, username) {
   return `*${etiqueta(e)}* · últimos ${puntos.length}, uno cada 10 min\n${aviso}Desde ${fechaCorta(antiguo.at)} hasta ${fechaCorta(reciente.at)}.\n${lineaRangoNormal(reciente?.set, bandaNormal(e, username))}\n\n${lineas.join('\n')}\n\n${PIE_MENU}`;
 }
 
+const RANGOS_TABLA = {
+  temp_supply_1: [-45, 50],
+  return_air: [-45, 50],
+  evaporation_coil: [-70, 99],
+  ambient_air: [-45, 50],
+  set_point: [-40, 50],
+  compress_coil_1: [-45, 120],
+  cargo_1_temp: [-30, 50],
+  cargo_2_temp: [-30, 50],
+  cargo_3_temp: [-30, 50],
+  cargo_4_temp: [-30, 50],
+  line_voltage: [0, 500],
+  line_frequency: [0, 90],
+  consumption_ph_1: [0, 19.9],
+  consumption_ph_2: [0, 19.9],
+  consumption_ph_3: [0, 19.9],
+  relative_humidity: [20, 99],
+};
+
+const COLUMNAS_TABLA = [
+  { key: 'hora', titulo: 'Hora', ancho: 96 },
+  { key: 'temp_supply_1', titulo: 'Suministro', ancho: 82 },
+  { key: 'return_air', titulo: 'Retorno', ancho: 72 },
+  { key: 'evaporation_coil', titulo: 'Evaporador', ancho: 88 },
+  { key: 'ambient_air', titulo: 'Exterior', ancho: 72 },
+  { key: 'set_point', titulo: 'Set temp.', ancho: 76 },
+];
+
+const COLUMNAS_EXTRA = [
+  { key: 'compress_coil_1', titulo: 'Compresor', ancho: 82 },
+  { key: 'cargo_1_temp', titulo: 'USDA 1', ancho: 66 },
+  { key: 'cargo_2_temp', titulo: 'USDA 2', ancho: 66 },
+  { key: 'cargo_3_temp', titulo: 'USDA 3', ancho: 66 },
+  { key: 'cargo_4_temp', titulo: 'USDA 4', ancho: 66 },
+  { key: 'line_voltage', titulo: 'Voltaje', ancho: 66 },
+  { key: 'line_frequency', titulo: 'Frecuencia', ancho: 82 },
+  { key: 'consumption_ph_1', titulo: 'Fase 1', ancho: 60 },
+  { key: 'consumption_ph_2', titulo: 'Fase 2', ancho: 60 },
+  { key: 'consumption_ph_3', titulo: 'Fase 3', ancho: 60 },
+  { key: 'relative_humidity', titulo: 'Humedad', ancho: 72 },
+];
+
+/** Fuera del rango de la tabla del sistema, o sin número, se muestra como —. */
+export function celdaTablaAlerta(key, value) {
+  const n = num(value);
+  if (n == null) return '—';
+  const rango = RANGOS_TABLA[key];
+  if (!rango || n < rango[0] || n > rango[1]) return '—';
+  if (key === 'relative_humidity' || key === 'line_voltage' || key === 'line_frequency') {
+    return Number.isInteger(n) ? String(n) : n.toFixed(1);
+  }
+  return n.toFixed(1);
+}
+
+function tramaDe(row) {
+  return row?.telemetry && typeof row.telemetry === 'object' ? row.telemetry : row || {};
+}
+
+function filaParaTabla(row) {
+  const t = tramaDe(row);
+  return {
+    at: t.capturedAt || row?.created_at || row?.fecha || row?.captured_at || row?.capturedAt || t.created_at,
+    temp_supply_1: t.temp_supply_1,
+    return_air: t.return_air,
+    evaporation_coil: t.evaporation_coil,
+    ambient_air: t.ambient_air,
+    set_point: t.set_point,
+    compress_coil_1: t.compress_coil_1,
+    cargo_1_temp: t.cargo_1_temp,
+    cargo_2_temp: t.cargo_2_temp,
+    cargo_3_temp: t.cargo_3_temp,
+    cargo_4_temp: t.cargo_4_temp,
+    line_voltage: t.line_voltage,
+    line_frequency: t.line_frequency,
+    consumption_ph_1: t.consumption_ph_1,
+    consumption_ph_2: t.consumption_ph_2,
+    consumption_ph_3: t.consumption_ph_3,
+    relative_humidity: t.relative_humidity,
+  };
+}
+
+export function columnasDeTabla(codigo, filas) {
+  const extras = esTermokingOTunel(codigo)
+    ? COLUMNAS_EXTRA.filter((col) => filas.some((fila) => celdaTablaAlerta(col.key, fila[col.key]) !== '—'))
+    : [];
+  return [...COLUMNAS_TABLA, ...extras];
+}
+
+function horaTabla(iso) {
+  const s = fechaCorta(iso);
+  if (!s || s === '—') return '—';
+  return `${s.slice(8, 10)}/${s.slice(5, 7)} ${s.slice(11, 16)}`;
+}
+
+function svgTablaDatos(filas, columnas, titulo, subtitulo) {
+  const anchos = columnas.map((c) => c.ancho);
+  const W = 24 + anchos.reduce((a, b) => a + b, 0);
+  const rowH = 22;
+  const headH = 28;
+  const top = 58;
+  const H = top + headH + filas.length * rowH + 14;
+  const xs = [];
+  let x = 12;
+  for (const ancho of anchos) {
+    xs.push(x);
+    x += ancho;
+  }
+  const cabezas = columnas
+    .map((col, i) => {
+      return `<rect x="${xs[i]}" y="${top}" width="${col.ancho}" height="${headH}" fill="#0f172a"/>
+        <text x="${xs[i] + col.ancho / 2}" y="${top + 18}" font-size="11" font-weight="700" fill="#ffffff" text-anchor="middle">${escapeXml(col.titulo)}</text>`;
+    })
+    .join('');
+  const cuerpo = filas
+    .map((fila, r) => {
+      const y = top + headH + r * rowH;
+      const fondo = r % 2 === 0 ? '#ffffff' : '#f1f5f9';
+      return columnas
+        .map((col, i) => {
+          const valor = col.key === 'hora' ? horaTabla(fila.at) : celdaTablaAlerta(col.key, fila[col.key]);
+          const color = valor === '—' ? '#94a3b8' : '#111827';
+          return `<rect x="${xs[i]}" y="${y}" width="${col.ancho}" height="${rowH}" fill="${fondo}" stroke="#e2e8f0"/>
+            <text x="${xs[i] + col.ancho / 2}" y="${y + 15}" font-size="11" fill="${color}" text-anchor="middle">${escapeXml(valor)}</text>`;
+        })
+        .join('');
+    })
+    .join('');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+  <rect width="${W}" height="${H}" fill="#ffffff"/>
+  <text x="12" y="22" font-size="15" font-weight="700" fill="#111827">${escapeXml(titulo)}</text>
+  <text x="12" y="42" font-size="12" fill="#334155">${escapeXml(subtitulo)}</text>
+  ${cabezas}
+  ${cuerpo}
+</svg>`;
+}
+
+/** Arma la tabla sin consultar la base. Como máximo 30 lecturas y 5 horas. */
+export function armarTablaAlerta(filas, codigo, nombre) {
+  const recientes = puntosCada10Min(filas, 30);
+  if (!recientes.length) return null;
+  const tope = new Date(recientes[0].at).getTime() - 5 * 3600000;
+  const elegidos = recientes.filter((p) => new Date(p.at).getTime() >= tope - 30000);
+  if (!elegidos.length) return null;
+  const columnas = columnasDeTabla(codigo, elegidos);
+  const desde = fechaCorta(elegidos[elegidos.length - 1].at);
+  const hasta = fechaCorta(elegidos[0].at);
+  const subtitulo = `Del ${desde} al ${hasta} · una lectura cada 10 min · últimas 5 h`;
+  const svg = svgTablaDatos(elegidos, columnas, `Datos del equipo · ${nombre}`, subtitulo);
+  const texto = `Datos del equipo *${nombre}*.\nDel ${desde} al ${hasta}. Una lectura cada 10 minutos. Cubre como máximo las últimas 5 horas.`;
+  return { svg, texto, columnas, desde, hasta, filas: elegidos };
+}
+
+/**
+ * Foto de los últimos 30 datos, uno cada 10 minutos (5 h como máximo).
+ * Solo se envía si el equipo está fuera de rango o apagado.
+ */
+export async function imagenDatosRelevantes(e) {
+  const { filas } = await filasHistorial(e, 6);
+  const puntos = filas.map(filaParaTabla).filter((p) => p.at);
+  const tabla = armarTablaAlerta(puntos, e.codigo, etiqueta(e));
+  if (!tabla) return null;
+  const png = await pngDeSvg(tabla.svg, Math.min(1400, 24 + tabla.columnas.reduce((a, c) => a + c.ancho, 0)));
+  return {
+    media: {
+      mimetype: 'image/png',
+      base64: png.toString('base64'),
+      filename: `datos_${e.imei || 'equipo'}.png`,
+    },
+    texto: tabla.texto,
+  };
+}
+
 function etiquetasDeRetorno(puntos, x, y, tope) {
   const con = puntos.filter((p) => p.ret != null && Number.isFinite(p.t));
   if (!con.length) return '';
@@ -476,11 +649,11 @@ function fuentesDejaVu() {
   return files;
 }
 
-async function pngDeSvg(svg) {
+async function pngDeSvg(svg, ancho = 820) {
   const { Resvg } = await import('@resvg/resvg-js');
   const fontFiles = fuentesDejaVu();
   const resvg = new Resvg(svg, {
-    fitTo: { mode: 'width', value: 820 },
+    fitTo: { mode: 'width', value: ancho },
     background: 'white',
     font: {
       loadSystemFonts: fontFiles.length === 0,

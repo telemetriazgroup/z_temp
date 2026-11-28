@@ -16,7 +16,7 @@ import {
   marcaDe,
   pieMenu,
 } from './consultaEquipo.js';
-import { marcaCobertura, textoCoberturaInestable } from './cobertura.js';
+import { marcaCobertura } from './cobertura.js';
 import {
   compresorAlto,
   esTermokingOTunel,
@@ -329,14 +329,35 @@ export function narrarEstadoGrupo(estado, now = new Date()) {
   return { hayNovedad: true, texto: `${encendido} ${frase}.` };
 }
 
-export async function relatoParaGrupo(e) {
+function quitarEstadoEncendido(texto) {
+  return String(texto || '')
+    .replace(/Está encendido\.\s*/g, '')
+    .replace(/No pude confirmar si está encendido\.\s*/g, '')
+    .replace(/En estas 12 horas todo está normal\.?\s*/g, '')
+    .trim();
+}
+
+function textoSinCobertura(since, narrado, now) {
+  const cuando = since ? ` desde ${horaConversada(since, now)}` : '';
+  const obs = quitarEstadoEncendido(narrado?.texto);
+  const cola = obs
+    ? `Observaciones en las horas que sí transmitió: ${obs}`
+    : 'En las horas que sí transmitió no hay otra observación.';
+  return `Está sin cobertura${cuando}. La gráfica muestra las últimas 12 horas que el equipo sí transmitió, no la hora actual.\n${cola}`;
+}
+
+export async function relatoParaGrupo(e, opts = {}) {
   const cobertura = marcaCobertura(e);
   const banda = bandaNormal(e, null);
   const doce = await filasHistorial(e, 12);
   let filas = (doce.filas || []).map((row) => filaConCodigo(row, e.codigo));
   if (!filas.length) {
     if (cobertura.inestable) {
-      return { hayNovedad: true, coberturaInestable: true, texto: textoCoberturaInestable(cobertura.since) };
+      return {
+        hayNovedad: true,
+        coberturaInestable: true,
+        texto: textoSinCobertura(cobertura.since, { texto: '' }, new Date()),
+      };
     }
     return narrarEstadoGrupo({ sinLecturas: true });
   }
@@ -386,11 +407,33 @@ export async function relatoParaGrupo(e) {
     },
     ahora
   );
-  if (!cobertura.inestable) return narrado;
-  const historico = narrado.hayNovedad ? `\nEn las horas que sí transmitió: ${narrado.texto}` : '';
-  return {
-    hayNovedad: true,
-    coberturaInestable: true,
-    texto: `${textoCoberturaInestable(cobertura.since, ahora)}${historico}`,
-  };
+  let ultimaMs = null;
+  for (const row of filas) {
+    const t = timestampRegistroHistorial(row);
+    if (Number.isFinite(t) && (ultimaMs == null || t > ultimaMs)) ultimaMs = t;
+  }
+  const horasMuestra = ultimaMs == null ? null : (ahora.getTime() - ultimaMs) / 3600000;
+  const sinCobertura = cobertura.inestable || (horasMuestra != null && horasMuestra > 2);
+  if (sinCobertura) {
+    const since = cobertura.since || (ultimaMs ? new Date(ultimaMs).toISOString() : null);
+    return {
+      hayNovedad: true,
+      coberturaInestable: true,
+      texto: redactarRelatoGrupo(narrado, { sinCobertura: true, since, now: ahora }),
+    };
+  }
+  if (opts.alertaAutomatica) {
+    return { ...narrado, texto: redactarRelatoGrupo(narrado, { alertaAutomatica: true, now: ahora }) };
+  }
+  return narrado;
+}
+
+/** Texto que sale en el grupo: sin “está encendido” en la alerta automática, y sin “todo está normal” si no hay cobertura. */
+export function redactarRelatoGrupo(narrado, { alertaAutomatica = false, sinCobertura = false, since = null, now = new Date() } = {}) {
+  if (sinCobertura) return textoSinCobertura(since, narrado, now);
+  if (alertaAutomatica) {
+    const limpio = quitarEstadoEncendido(narrado?.texto);
+    return limpio || 'Sin otra observación en estas 12 horas.';
+  }
+  return narrado?.texto || '';
 }
