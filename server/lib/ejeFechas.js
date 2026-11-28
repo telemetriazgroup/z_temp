@@ -102,8 +102,9 @@ export function svgLineasHoras(marcas, xDe, yArriba, yAbajo) {
 /**
  * Tramos en los que el punto está apagado o fuera de rango.
  * El sombreado termina en la muestra en que dejó de estarlo.
+ * `minMs` deja fuera los episodios que no superan esa duración.
  */
-export function tramosCondicion(puntos, finMs) {
+export function tramosCondicion(puntos, finMs, minMs = 0) {
   const orden = puntos
     .filter((p) => Number.isFinite(p.t))
     .sort((a, b) => a.t - b.t);
@@ -121,18 +122,24 @@ export function tramosCondicion(puntos, finMs) {
   if (abierto && Number.isFinite(finMs) && finMs > abierto.desde) {
     tramos.push({ ...abierto, hasta: finMs });
   }
-  return tramos.filter((t) => t.hasta > t.desde);
+  const minimo = Number(minMs) || 0;
+  return tramos.filter((t) => t.hasta - t.desde > minimo);
 }
 
-export function svgSombra(tramos, xDe, yArriba, alto) {
+export function svgSombra(tramos, xDe, yArriba, alto, opts) {
+  const suave = Boolean(opts && typeof opts === 'object' && opts.suave);
+  const pedida = typeof opts === 'number' ? opts : Number(opts?.opacidad);
+  const alpha = Number.isFinite(pedida) ? pedida : suave ? 0.42 : 0.28;
+  const fillOff = suave ? '#e2e8f0' : '#94a3b8';
+  const fillFuera = suave ? '#fecaca' : '#f87171';
   return tramos
     .map((t) => {
       const x1 = xDe(t.desde);
       const x2 = xDe(t.hasta);
       const x = Math.min(x1, x2);
       const ancho = Math.max(Math.abs(x2 - x1), 1);
-      const fill = t.tipo === 'apagado' ? '#94a3b8' : '#f87171';
-      return `<rect x="${x.toFixed(1)}" y="${yArriba.toFixed(1)}" width="${ancho.toFixed(1)}" height="${alto.toFixed(1)}" fill="${fill}" fill-opacity="0.28"/>`;
+      const fill = t.tipo === 'apagado' ? fillOff : fillFuera;
+      return `<rect x="${x.toFixed(1)}" y="${yArriba.toFixed(1)}" width="${ancho.toFixed(1)}" height="${alto.toFixed(1)}" fill="${fill}" fill-opacity="${alpha}"/>`;
     })
     .join('');
 }

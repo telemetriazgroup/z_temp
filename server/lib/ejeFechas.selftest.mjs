@@ -42,4 +42,21 @@ assert.equal(tramos[0].hasta, t0 + 2 * 3600000);
 assert.equal(tramos[1].tipo, 'apagado');
 assert.equal(tramos[1].hasta, t0 + 4 * 3600000);
 
+const min90 = 90 * 60 * 1000;
+const largos = tramosCondicion(
+  [
+    { t: t0, apagado: false, fuera: true },
+    { t: t0 + 60 * 60 * 1000, apagado: false, fuera: false },
+    { t: t0 + 2 * 3600000, apagado: false, fuera: true },
+    { t: t0 + 2 * 3600000 + min90, apagado: false, fuera: false },
+    { t: t0 + 5 * 3600000, apagado: true, fuera: false },
+    { t: t0 + 5 * 3600000 + min90 + 60 * 1000, apagado: false, fuera: false },
+  ],
+  t0 + 8 * 3600000,
+  min90
+);
+assert.equal(largos.length, 1);
+assert.equal(largos[0].tipo, 'apagado');
+assert.ok(largos[0].hasta - largos[0].desde > min90);
+
 console.log('eje-fechas ok');

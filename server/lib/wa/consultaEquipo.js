@@ -553,7 +553,7 @@ function pathDe(puntos, key, x, y) {
   return d.trim();
 }
 
-function svgGrafica(puntos, titulo, tramos = []) {
+function svgGrafica(puntos, titulo, tramos = [], sombra) {
   const W = 820;
   const H = 500;
   const L = 52;
@@ -592,7 +592,7 @@ function svgGrafica(puntos, titulo, tramos = []) {
   }
   const marcas = marcasEjeFechas(minT, maxT, 16);
   const lineasHora = svgLineasHoras(marcas, x, T, H - B);
-  const sombras = svgSombra(tramos, x, T, H - T - B);
+  const sombras = svgSombra(tramos, x, T, H - T - B, sombra);
   const ejes = svgEtiquetasEje(marcas, x, H - B, escapeXml);
   const paths = series
     .map(([key, color, , ancho]) => {
@@ -706,18 +706,21 @@ export async function graficaHoras(e, horas, opts = {}) {
     .map((p) => ({ ...p, t: new Date(p.at).getTime() }))
     .filter((p) => !Number.isNaN(p.t))
     .sort((a, b) => a.t - b.t);
+  const esDoceHoras = Number(horas) >= 12;
   const tramos = tramosCondicion(
     conTiempo.map((p) => ({
       t: p.t,
       apagado: p.power === 0,
       fuera: p.power !== 0 && p.enRango === false,
     })),
-    conTiempo[conTiempo.length - 1].t
+    conTiempo[conTiempo.length - 1].t,
+    esDoceHoras ? 90 * 60 * 1000 : 0
   );
   const svg = svgGrafica(
     adelgazar(conTiempo),
     opts.titulo || `${etiqueta(e)} · ${horas} h`,
-    tramos
+    tramos,
+    esDoceHoras ? { suave: true, opacidad: 0.4 } : undefined
   );
   if (!svg) {
     return { texto: `*${etiqueta(e)}*\nLas muestras no traen temperaturas.\n\n${PIE_MENU}` };
