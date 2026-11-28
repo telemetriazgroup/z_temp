@@ -49,6 +49,8 @@ import {
   ResponsiveContainer,
   Legend,
 } from 'recharts';
+import { marcasEjeFechas } from '../lib/ejeFechas';
+import { EjeFechaTick } from './EjeFechaTick';
 import {
   RefreshCw,
   Play,
@@ -464,6 +466,19 @@ export function AnalisisTelemetriaPanel({
         fuente: p.fuente,
       })),
     [serie]
+  );
+  const marcasAnalisis = useMemo(() => {
+    if (chartData.length === 0) return [];
+    return marcasEjeFechas(
+      chartData[0].ts,
+      chartData[chartData.length - 1].ts,
+      12,
+      'America/Lima'
+    );
+  }, [chartData]);
+  const indiceAnalisis = useMemo(
+    () => new Map(marcasAnalisis.map((m) => [m.t, m])),
+    [marcasAnalisis]
   );
 
   const eventosFiltrados = useMemo(() => {
@@ -1178,7 +1193,7 @@ export function AnalisisTelemetriaPanel({
                           )}
                         </div>
                       </div>
-                      <div className="h-[280px]">
+                      <div className="h-[340px]">
                         {chartData.length === 0 ? (
                           <p className="text-sm text-muted-foreground py-10 text-center">
                             Sin puntos horarios en este rango.
@@ -1191,16 +1206,13 @@ export function AnalisisTelemetriaPanel({
                                 dataKey="ts"
                                 type="number"
                                 domain={['dataMin', 'dataMax']}
-                                tickFormatter={(v) =>
-                                  new Date(v).toLocaleString('es-PE', {
-                                    timeZone: 'America/Lima',
-                                    day: '2-digit',
-                                    month: '2-digit',
-                                    hour: '2-digit',
-                                    minute: '2-digit',
-                                  })
-                                }
-                                tick={{ fontSize: 10 }}
+                                ticks={marcasAnalisis.map((m) => m.t)}
+                                interval={0}
+                                minTickGap={0}
+                                height={78}
+                                tick={(props) => (
+                                  <EjeFechaTick {...props} indice={indiceAnalisis} />
+                                )}
                               />
                               <YAxis tick={{ fontSize: 10 }} />
                               <Tooltip

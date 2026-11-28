@@ -7,6 +7,7 @@ import {
   LabelList,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -16,6 +17,8 @@ import {
   formatDateTimeInTz,
   resolveDisplayTimeZone,
 } from '../lib/telemetryTimezone';
+import { etiquetaCepillo, marcasEjeFechas } from '../lib/ejeFechas';
+import { EjeFechaTick } from './EjeFechaTick';
 import type { TemperaturaUnidad } from '../lib/temperatureUnit';
 import { unidadSimbolo } from '../lib/temperatureUnit';
 import { Button } from './ui/button';
@@ -237,13 +240,18 @@ export function HistorialReeferChart({
     setBrush({ startIndex: r.startIndex, endIndex: r.endIndex });
   }, []);
 
-  const tickFormateador = useCallback(
-    (ts: number) => formatDateTimeInTz(new Date(ts), displayIana, {
-      day: '2-digit',
-      month: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    }),
+  const marcasEje = useMemo(() => {
+    const slice = data.slice(brush.startIndex, Math.max(brush.startIndex, brush.endIndex) + 1);
+    const desde = slice[0]?.ts ?? data[0]?.ts;
+    const hasta = slice[slice.length - 1]?.ts ?? data[data.length - 1]?.ts;
+    return marcasEjeFechas(desde, hasta, compact ? 12 : 32, displayIana);
+  }, [data, brush.startIndex, brush.endIndex, compact, displayIana]);
+  const indiceEje = useMemo(
+    () => new Map(marcasEje.map((m) => [m.t, m])),
+    [marcasEje]
+  );
+  const tickCepillo = useCallback(
+    (ts: number) => etiquetaCepillo(ts, displayIana),
     [displayIana]
   );
 
@@ -295,19 +303,29 @@ export function HistorialReeferChart({
                   top: labeledActivas.length ? 22 : 8,
                   right: tieneHigh ? 56 : tienePct ? 48 : 12,
                   left: 4,
-                  bottom: 8,
+                  bottom: 4,
                 }}
               >
-                <CartesianGrid stroke="#e0e0e0" strokeDasharray="3 3" />
+                <CartesianGrid stroke="#e0e0e0" strokeDasharray="3 3" vertical={false} />
+                {marcasEje.map((m) => (
+                  <ReferenceLine
+                    key={m.t}
+                    x={m.t}
+                    yAxisId="temp"
+                    stroke={m.fecha ? '#cbd5e1' : '#e5e7eb'}
+                    strokeWidth={1}
+                    ifOverflow="hidden"
+                  />
+                ))}
                 <XAxis
                   dataKey="ts"
                   type="number"
                   domain={['dataMin', 'dataMax']}
-                  tickFormatter={tickFormateador}
-                  angle={-35}
-                  textAnchor="end"
-                  height={compact ? 44 : 56}
-                  tick={{ fontSize: 10, fill: '#616161' }}
+                  ticks={marcasEje.map((m) => m.t)}
+                  interval={0}
+                  minTickGap={0}
+                  height={compact ? 68 : 78}
+                  tick={(props) => <EjeFechaTick {...props} indice={indiceEje} />}
                   allowDataOverflow
                 />
                 <YAxis
@@ -404,7 +422,7 @@ export function HistorialReeferChart({
                   startIndex={brush.startIndex}
                   endIndex={brush.endIndex}
                   onChange={onBrushChange}
-                  tickFormatter={tickFormateador}
+                  tickFormatter={tickCepillo}
                 />
               </LineChart>
             </ResponsiveContainer>

@@ -15,7 +15,7 @@ import { getSmtpConfig } from '../smtpRepository.js';
 import { getDeviceNameByImei, getDeviceNameByRowKey, getDeviceNamesView } from '../deviceNamesRepository.js';
 import { listGruposEquipos } from '../gruposEquiposRepository.js';
 import { loadCurrentDispositivos } from '../dashboard/fleetStore.js';
-import { fechaCorta, graficaHoras } from './consultaEquipo.js';
+import { fechaCorta, graficaHoras, textoMuestraAlerta } from './consultaEquipo.js';
 import { horaConversada, relatoParaGrupo } from './analisisChat.js';
 import { decisionDeAlerta, horasTexto, marcaCobertura, textoCoberturaInestable } from './cobertura.js';
 import { leerAjustesWa } from './ajustes.js';
@@ -404,7 +404,8 @@ function saludoDeMenciones(cfg, now) {
 function conOperacionesCliente(relato) {
   const base = String(relato || '').trim();
   const pedido = 'Validar las operaciones del cliente.';
-  if (base.includes(pedido)) return base;
+  const urgente = 'La situación es urgente. Solicitamos el estatus de la atención.';
+  if (base.includes(pedido) || base.includes(urgente)) return base;
   return base ? `${base}\n${pedido}` : pedido;
 }
 
@@ -731,6 +732,15 @@ export async function evaluarAvisosGrupoWhatsapp(dispositivos, now = new Date())
         media: grafica.media,
         mentions: menciones.length ? menciones : undefined,
       });
+      const muestra = await textoMuestraAlerta(equipo).catch(() => '');
+      if (muestra) {
+        anotarHistorialGrupo(cfg.jid, muestra, 'alerta');
+        encolarTexto(cfg.jid, muestra, {
+          esAlerta: true,
+          telefono: cfg.jid,
+          tipo: 'alerta_grupo',
+        });
+      }
     }
   }
 
@@ -878,6 +888,15 @@ export async function enviarAlertaGrupoManual({ jid, rowKey }) {
       media: grafica.media,
       mentions: menciones.length ? menciones : undefined,
     });
+    const muestra = await textoMuestraAlerta(equipo).catch(() => '');
+    if (muestra) {
+      anotarHistorialGrupo(cfg.jid, muestra, 'manual');
+      encolarTexto(cfg.jid, muestra, {
+        esAlerta: true,
+        telefono: cfg.jid,
+        tipo: 'alerta_grupo',
+      });
+    }
   }
   const avisos = leerAvisos();
   const slot = slotHorario(now);

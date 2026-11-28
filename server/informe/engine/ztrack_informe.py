@@ -117,6 +117,53 @@ def _ylim_temperaturas(*series, sp=None, tolerancia=None,
 # ---------------------------------------------------------------------------
 # GRAFICA DIARIA
 # ---------------------------------------------------------------------------
+_MESES_CORTO = (
+    "ene", "feb", "mar", "abr", "may", "jun",
+    "jul", "ago", "set", "oct", "nov", "dic",
+)
+
+
+def _texto_fecha(ts) -> str:
+    return f"{int(ts.day)} {_MESES_CORTO[int(ts.month) - 1]}"
+
+
+def _eje_fechas(ax, t0, t1) -> None:
+    """Fecha en negrita al cambiar el día; el resto, la hora. Vertical."""
+    inicio = pd.Timestamp(t0)
+    fin = pd.Timestamp(t1)
+    span_h = max((fin - inicio).total_seconds() / 3600, 1)
+    paso = 24
+    for candidato in (0.5, 1, 2, 3, 4, 6, 12, 24):
+        if span_h / candidato <= 16:
+            paso = candidato
+            break
+    paso_td = pd.Timedelta(minutes=int(round(paso * 60)))
+    marcas = [(inicio, _texto_fecha(inicio), True)]
+    dia = inicio.strftime("%Y-%m-%d")
+    cursor = inicio.floor(f"{int(round(paso * 60))}min") + paso_td
+    while cursor < fin - pd.Timedelta(minutes=1):
+        clave = cursor.strftime("%Y-%m-%d")
+        if clave != dia:
+            marcas.append((cursor, _texto_fecha(cursor), True))
+            dia = clave
+        elif cursor - marcas[-1][0] >= paso_td * 0.35:
+            marcas.append((cursor, cursor.strftime("%H:%M"), False))
+        cursor += paso_td
+    if fin.strftime("%Y-%m-%d") != dia and fin - marcas[-1][0] >= paso_td * 0.35:
+        marcas.append((fin, _texto_fecha(fin), True))
+    ax.set_xticks([m[0] for m in marcas])
+    ax.set_xticklabels(
+        [m[1] for m in marcas],
+        rotation=90,
+        ha="center",
+        va="top",
+        fontsize=7.5,
+    )
+    for lab, marca in zip(ax.get_xticklabels(), marcas):
+        lab.set_fontweight("bold" if marca[2] else "normal")
+        lab.set_color("#111111" if marca[2] else "#555555")
+
+
 def grafica_dia(df, mask_def, dia, sensor_control, tolerancia,
                 intervalo, ancho=10.2, alto=3.9, dpi=120, idioma="es",
                 mask_prep=None) -> bytes:
@@ -192,11 +239,9 @@ def grafica_dia(df, mask_def, dia, sensor_control, tolerancia,
     ax.set_xlim(t0, t1)
     ymin, ymax = _ylim_temperaturas(*trazas, sp=sp, tolerancia=tolerancia)
     ax.set_ylim(ymin, ymax)
-    ax.xaxis.set_major_locator(mdates.HourLocator(interval=2))
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%H", tz=tz))
+    _eje_fechas(ax, t0, t1)
     ax.set_ylabel(tx["temperatura"], fontsize=8)
-    ax.set_xlabel(tx["hora_local"], fontsize=8)
-    ax.tick_params(labelsize=7.5)
+    ax.tick_params(axis="y", labelsize=7.5)
     ax.grid(True, ls=":", lw=0.5, color="#b9c4cc", zorder=0)
     ax.legend(fontsize=6.5, ncol=5, loc="upper center",
               bbox_to_anchor=(0.5, 1.18), frameon=False)
@@ -266,8 +311,17 @@ def grafica_resumen(resumen, tolerancia, ancho=10.2, alto=4.6, dpi=130,
         ax.tick_params(labelsize=7)
         for s in ("top", "right"):
             ax.spines[s].set_visible(False)
-    a2.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m"))
-    fig.autofmt_xdate(rotation=0, ha="center")
+    dias = [pd.Timestamp(v) for v in x]
+    a2.set_xticks(dias)
+    a2.set_xticklabels(
+        [_texto_fecha(ts) for ts in dias],
+        rotation=90,
+        ha="center",
+        va="top",
+        fontsize=7.5,
+        fontweight="bold",
+        color="#111111",
+    )
 
     buf = io.BytesIO()
     fig.savefig(buf, format="png", bbox_inches="tight", facecolor="white")

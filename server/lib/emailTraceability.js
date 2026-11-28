@@ -2,6 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { formatDateTimeTz } from './timezone.js';
+import { rowEnRangoEffective } from './historicalTelemetry.js';
+import { marcasEjeFechas, svgEtiquetasEje, svgLineasHoras, svgSombra, tramosCondicion } from './ejeFechas.js';
 import * as XLSX from 'xlsx';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -105,8 +107,8 @@ export function buildMonitoringChartSvg(puntos, chartTitle = 'Reefer Monitoring 
   if (!puntos?.length) return '';
 
   const w = 820;
-  const h = 420;
-  const pad = { t: 52, r: 24, b: 72, l: 56 };
+  const h = 460;
+  const pad = { t: 52, r: 24, b: 58, l: 56 };
   const innerW = w - pad.l - pad.r;
   const innerH = h - pad.t - pad.b;
 
@@ -123,17 +125,29 @@ export function buildMonitoringChartSvg(puntos, chartTitle = 'Reefer Monitoring 
   yMin = Math.floor((yMin - yPad) * 2) / 2;
   yMax = Math.ceil((yMax + yPad) * 2) / 2;
 
-  const xAt = (i) =>
-    pad.l + (puntos.length <= 1 ? innerW / 2 : (i / (puntos.length - 1)) * innerW);
+  const tiempos = puntos.map((p) => Number(p.ts)).filter((t) => Number.isFinite(t));
+  const minT = tiempos.length ? Math.min(...tiempos) : 0;
+  const maxT = tiempos.length ? Math.max(...tiempos) : 1;
+  const xAt = (t) =>
+    pad.l + ((t - minT) / (maxT - minT || 1)) * innerW;
   const yAt = (v) => pad.t + innerH - ((v - yMin) / (yMax - yMin)) * innerH;
 
   const linePath = (key) => {
     const pts = [];
     puntos.forEach((p, i) => {
       const v = p[key];
-      if (v == null || Number.isNaN(v)) return;
-      pts.push(`${pts.length === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`);
+      const t = Number(p.ts);
+      if (v == null || Number.isNaN(v) || !Number.isFinite(t)) return;
+      pts.push(`${pts.length === 0 ? 'M' : 'L'}${xAt(t).toFixed(1)},${yAt(v).toFixed(1)}`);
     });
+    if (!pts.length) {
+      puntos.forEach((p, i) => {
+        const v = p[key];
+        if (v == null || Number.isNaN(v)) return;
+        const x = pad.l + (puntos.length <= 1 ? innerW / 2 : (i / (puntos.length - 1)) * innerW);
+        pts.push(`${pts.length === 0 ? 'M' : 'L'}${x.toFixed(1)},${yAt(v).toFixed(1)}`);
+      });
+    }
     return pts.join(' ');
   };
 
@@ -150,24 +164,35 @@ export function buildMonitoringChartSvg(puntos, chartTitle = 'Reefer Monitoring 
     );
   }
 
-  const xLabelCount = Math.min(7, puntos.length);
-  const xLabels = [];
-  for (let i = 0; i < xLabelCount; i += 1) {
-    const idx =
-      xLabelCount <= 1 ? 0 : Math.round((i / (xLabelCount - 1)) * (puntos.length - 1));
-    const p = puntos[idx];
-    const x = xAt(idx);
-    const label = escapeXml(p.horaCompleta ?? p.hora ?? '');
-    xLabels.push(
-      `<text class="chart-xlabel" x="${x.toFixed(1)}" y="${h - 14}" text-anchor="end" transform="rotate(-35 ${x.toFixed(1)} ${h - 14})">${label}</text>`
-    );
-  }
+  const ejeY = pad.t + innerH;
+  const marcas = marcasEjeFechas(minT, maxT, 16);
+  const lineasHora = svgLineasHoras(marcas, xAt, pad.t, ejeY);
+  const xLabels = svgEtiquetasEje(marcas, xAt, ejeY, escapeXml);
+  const sombras = svgSombra(
+    tramosCondicion(
+      puntos.map((p) => {
+        const apagado = p.powerState === 0 || p.powerState === '0';
+        const enRango = rowEnRangoEffective({
+          en_rango: p.enRango,
+          set_point: p.setPoint,
+          temp_supply_1: p.tempSupply,
+          return_air: p.returnAir,
+        });
+        return { t: Number(p.ts), apagado, fuera: !apagado && enRango === false };
+      }),
+      maxT
+    ),
+    xAt,
+    pad.t,
+    innerH
+  );
 
   const returnLabels = localMaximaIndices(puntos, 'returnAir').map((i) => {
     const p = puntos[i];
     const v = p.returnAir;
-    if (v == null) return '';
-    return `<text class="chart-return-val" x="${xAt(i).toFixed(1)}" y="${(yAt(v) - 6).toFixed(1)}" text-anchor="middle">${v}</text>`;
+    const t = Number(p.ts);
+    if (v == null || !Number.isFinite(t)) return '';
+    return `<text class="chart-return-val" x="${xAt(t).toFixed(1)}" y="${(yAt(v) - 6).toFixed(1)}" text-anchor="middle">${v}</text>`;
   });
 
   const returnPath = linePath('returnAir');
@@ -190,13 +215,15 @@ export function buildMonitoringChartSvg(puntos, chartTitle = 'Reefer Monitoring 
   <text class="chart-title" x="${w / 2}" y="24" font-size="14" text-anchor="middle">${escapeXml(chartTitle)}</text>
   <text class="chart-axis" x="${pad.l - 40}" y="${pad.t + innerH / 2}" font-size="11" transform="rotate(-90 ${pad.l - 40} ${pad.t + innerH / 2})">Temperature (C)</text>
   ${gridLines.join('\n')}
+  ${lineasHora}
+  ${sombras}
   <line x1="${pad.l}" y1="${pad.t + innerH}" x2="${w - pad.r}" y2="${pad.t + innerH}" stroke="#999"/>
   <line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${pad.t + innerH}" stroke="#999"/>
   ${setPath ? `<path d="${setPath}" fill="none" stroke="#eab308" stroke-width="2"/>` : ''}
   ${supplyPath ? `<path d="${supplyPath}" fill="none" stroke="#16a34a" stroke-width="1.8"/>` : ''}
   ${returnPath ? `<path d="${returnPath}" fill="none" stroke="#dc2626" stroke-width="2"/>` : ''}
   ${returnLabels.join('\n')}
-  ${xLabels.join('\n')}
+  ${xLabels}
   <rect x="${w - 200}" y="36" width="188" height="58" fill="#fff" stroke="#ccc" rx="2"/>
   <line x1="${w - 190}" y1="52" x2="${w - 172}" y2="52" stroke="#dc2626" stroke-width="2"/><text class="chart-legend" x="${w - 168}" y="56">Return</text>
   <line x1="${w - 190}" y1="68" x2="${w - 172}" y2="68" stroke="#16a34a" stroke-width="2"/><text class="chart-legend" x="${w - 168}" y="72">Supply</text>

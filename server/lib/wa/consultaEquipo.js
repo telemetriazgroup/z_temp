@@ -3,10 +3,11 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { query } from '../db.js';
 import { resolveRangoOptsForDevice } from '../deviceAlertConfigRepository.js';
-import { fetchHistorialUltimasHoras } from '../historicalTelemetry.js';
+import { fetchHistorialUltimasHoras, rowEnRangoEffective } from '../historicalTelemetry.js';
 import { getHistorialVistaPrefs } from '../historialVistaPrefsRepository.js';
 import { parseTelemetryTimestamp } from '../timezone.js';
 import { evaporadorParaGrafica, evaporadorValido, usdaValido } from '../lecturasValidas.js';
+import { marcasEjeFechas, svgEtiquetasEje, svgLineasHoras, svgSombra, tramosCondicion } from '../ejeFechas.js';
 import { etiqueta } from './equiposCuenta.js';
 import { rangoWhatsappDe } from './controlFlota.js';
 
@@ -97,7 +98,7 @@ export function pieMenu() {
   return [
     '1 - Último dato',
     '2 - Información detallada',
-    '3 - Últimos 20 datos',
+    '3 - Últimos 20 datos, uno cada 10 min',
     '4 - Gráfica 3 horas',
     '5 - Gráfica 12 horas',
     '6 - Archivo CSV 12 horas',
@@ -182,6 +183,7 @@ function puntoDe(row) {
     ret: num(t.return_air),
     eva: evaporadorParaGrafica(t.evaporation_coil),
     power: num(t.power_state),
+    enRango: rowEnRangoEffective(t),
   };
 }
 
@@ -258,18 +260,66 @@ function puntosHistorico3h(equipo) {
   return datos.map((row) => puntoDe(row)).filter((p) => p.at);
 }
 
-export async function textoUltimos20(e, username) {
-  const { filas, nota } = await filasHistorial(e, 72);
+/** Una muestra por ventana de 10 minutos, de la más reciente hacia atrás. */
+export function puntosCada10Min(puntos, n = 20) {
+  const orden = puntos
+    .map((p) => ({ ...p, t: new Date(p.at).getTime() }))
+    .filter((p) => Number.isFinite(p.t))
+    .sort((a, b) => b.t - a.t);
+  if (!orden.length) return [];
+  const paso = 10 * 60 * 1000;
+  const out = [];
+  let limite = orden[0].t + 1;
+  let i = 0;
+  while (out.length < n && limite > orden[orden.length - 1].t - paso) {
+    const desde = limite - paso;
+    let elegido = null;
+    while (i < orden.length && orden[i].t >= limite) i += 1;
+    const inicio = i;
+    while (i < orden.length && orden[i].t > desde) {
+      if (!elegido) elegido = orden[i];
+      i += 1;
+    }
+    if (elegido) out.push(elegido);
+    else if (i === inicio && i < orden.length && orden[i].t <= desde) {
+      /* ventana vacía: se sigue hacia atrás sin repetir la misma muestra */
+    }
+    if (i >= orden.length && !elegido) break;
+    limite = desde;
+  }
+  return out;
+}
+
+function lineaMuestra(p) {
+  return `${fechaCorta(p.at)}  set ${fmt(p.set)} · sum ${fmt(p.sup)} · ret ${fmt(p.ret)} · eva ${fmt(p.eva)}`;
+}
+
+export async function muestrasCada10Min(e) {
+  const { filas, nota } = await filasHistorial(e, 12);
   let puntos = dedupePuntos(filas.map((row) => puntoDe(row)).filter((p) => p.at));
-  if (!puntos.length) {
-    puntos = dedupePuntos(await muestrasLocales(e.imei, null, 80));
+  if (puntos.length < 2) {
+    const local = dedupePuntos(await muestrasLocales(e.imei, null, 400));
+    if (local.length) puntos = local;
   }
   if (!puntos.length) puntos = dedupePuntos(puntosHistorico3h(e));
+  const elegidos = puntosCada10Min(puntos, 20);
+  return { puntos: elegidos, nota };
+}
+
+export async function textoMuestraAlerta(e) {
+  const { puntos, nota } = await muestrasCada10Min(e);
+  if (puntos.length < 2) return '';
+  const reciente = puntos[0];
+  const antiguo = puntos[puntos.length - 1];
+  const aviso = nota ? `${nota}\n` : '';
+  return `*${etiqueta(e)}* · ${puntos.length} datos, uno cada 10 min\n${aviso}Desde ${fechaCorta(antiguo.at)} hasta ${fechaCorta(reciente.at)}.\n${puntos.map(lineaMuestra).join('\n')}`;
+}
+
+export async function textoUltimos20(e, username) {
+  const { puntos, nota } = await muestrasCada10Min(e);
   if (!puntos.length) {
     return `*${etiqueta(e)}*\nNo hay muestras guardadas de este equipo.\n\n${PIE_MENU}`;
   }
-  puntos.sort((a, b) => new Date(b.at) - new Date(a.at));
-  puntos = puntos.slice(0, 20);
   const lineas = puntos.map(
     (p) =>
       `${fechaCorta(p.at)}\nset ${negrita(fmt(p.set))} · sum ${negrita(fmt(p.sup))} · ret ${negrita(fmt(p.ret))} · eva ${negrita(fmt(p.eva))}`
@@ -277,7 +327,35 @@ export async function textoUltimos20(e, username) {
   const reciente = puntos[0];
   const antiguo = puntos[puntos.length - 1];
   const aviso = nota ? `${nota}\n` : '';
-  return `*${etiqueta(e)}* · últimos ${puntos.length}\n${aviso}Desde ${fechaCorta(antiguo.at)} hasta ${fechaCorta(reciente.at)}.\n${lineaRangoNormal(reciente?.set, bandaNormal(e, username))}\n\n${lineas.join('\n')}\n\n${PIE_MENU}`;
+  return `*${etiqueta(e)}* · últimos ${puntos.length}, uno cada 10 min\n${aviso}Desde ${fechaCorta(antiguo.at)} hasta ${fechaCorta(reciente.at)}.\n${lineaRangoNormal(reciente?.set, bandaNormal(e, username))}\n\n${lineas.join('\n')}\n\n${PIE_MENU}`;
+}
+
+function etiquetasDeRetorno(puntos, x, y, tope) {
+  const con = puntos.filter((p) => p.ret != null && Number.isFinite(p.t));
+  if (!con.length) return '';
+  const picos = [];
+  for (let i = 1; i < con.length - 1; i += 1) {
+    const v = con[i].ret;
+    const prev = con[i - 1].ret;
+    const next = con[i + 1].ret;
+    if (v >= prev && v >= next && v > (prev + next) / 2 + 0.4) picos.push(con[i]);
+  }
+  const paso = Math.max(1, Math.ceil(con.length / 8));
+  const base = con.filter((_, i) => i % paso === 0 || i === con.length - 1);
+  const elegidos = [];
+  for (const p of [...picos, ...base]) {
+    const px = x(p.t);
+    if (elegidos.some((e) => Math.abs(x(e.t) - px) < 56)) continue;
+    elegidos.push(p);
+    if (elegidos.length >= 10) break;
+  }
+  return elegidos
+    .map((p) => {
+      const px = x(p.t).toFixed(1);
+      const py = Math.max(y(p.ret) - 8, tope + 14).toFixed(1);
+      return `<text x="${px}" y="${py}" font-size="11" font-weight="700" fill="#E53935" text-anchor="middle">${Number(p.ret).toFixed(1)}°C</text>`;
+    })
+    .join('');
 }
 
 function escapeXml(s) {
@@ -302,13 +380,13 @@ function pathDe(puntos, key, x, y) {
   return d.trim();
 }
 
-function svgGrafica(puntos, titulo) {
+function svgGrafica(puntos, titulo, tramos = []) {
   const W = 820;
-  const H = 460;
+  const H = 500;
   const L = 52;
   const R = 16;
   const T = 56;
-  const B = 36;
+  const B = 62;
   const vals = puntos.flatMap((p) => [p.set, p.sup, p.ret, p.eva].filter((v) => v != null));
   if (!vals.length) return null;
   let minY = Math.min(...vals);
@@ -339,17 +417,17 @@ function svgGrafica(puntos, titulo) {
         `<text x="${L - 6}" y="${(yy + 3).toFixed(1)}" font-size="11" text-anchor="end" fill="#666">${v.toFixed(0)}</text>`
     );
   }
-  const marcas = [puntos[0], puntos[Math.floor(puntos.length / 2)], puntos[puntos.length - 1]].filter(Boolean);
-  const ejes = marcas.map(
-    (p) =>
-      `<text x="${x(p.t).toFixed(1)}" y="${H - 12}" font-size="11" text-anchor="middle" fill="#444">${escapeXml(horaLima(new Date(p.t).toISOString()))}</text>`
-  );
+  const marcas = marcasEjeFechas(minT, maxT, 16);
+  const lineasHora = svgLineasHoras(marcas, x, T, H - B);
+  const sombras = svgSombra(tramos, x, T, H - T - B);
+  const ejes = svgEtiquetasEje(marcas, x, H - B, escapeXml);
   const paths = series
     .map(([key, color, , ancho]) => {
       const d = pathDe(puntos, key, x, y);
       return d ? `<path d="${d}" fill="none" stroke="${color}" stroke-width="${ancho}"/>` : '';
     })
     .join('');
+  const etiquetasRetorno = etiquetasDeRetorno(puntos, x, y, T);
   const leyendaOrden = [
     ['sup', '#1B5E20', 'Suministro'],
     ['ret', '#E53935', 'Retorno'],
@@ -369,20 +447,33 @@ function svgGrafica(puntos, titulo) {
   <text x="${W / 2}" y="20" font-size="15" text-anchor="middle" fill="#111">${escapeXml(titulo)}</text>
   ${leyenda}
   ${grid.join('')}
+  ${lineasHora}
+  ${sombras}
   <line x1="${L}" y1="${T}" x2="${L}" y2="${H - B}" stroke="#999"/>
   <line x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}" stroke="#999"/>
   ${paths}
-  ${ejes.join('')}
+  ${etiquetasRetorno}
+  ${ejes}
 </svg>`;
 }
 
 function fuentesDejaVu() {
-  const candidatos = [
-    path.join(__dirname, '../assets/fonts/DejaVuSans.ttf'),
+  const regular = [
+    path.join(__dirname, '../../assets/fonts/DejaVuSans.ttf'),
     '/usr/share/fonts/dejavu/DejaVuSans.ttf',
     '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
   ];
-  return candidatos.filter((p) => fs.existsSync(p)).slice(0, 1);
+  const bold = [
+    path.join(__dirname, '../../assets/fonts/DejaVuSans-Bold.ttf'),
+    '/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+  ];
+  const files = [];
+  const a = regular.find((p) => fs.existsSync(p));
+  const b = bold.find((p) => fs.existsSync(p));
+  if (a) files.push(a);
+  if (b) files.push(b);
+  return files;
 }
 
 async function pngDeSvg(svg) {
@@ -442,7 +533,19 @@ export async function graficaHoras(e, horas, opts = {}) {
     .map((p) => ({ ...p, t: new Date(p.at).getTime() }))
     .filter((p) => !Number.isNaN(p.t))
     .sort((a, b) => a.t - b.t);
-  const svg = svgGrafica(adelgazar(conTiempo), opts.titulo || `${etiqueta(e)} · ${horas} h`);
+  const tramos = tramosCondicion(
+    conTiempo.map((p) => ({
+      t: p.t,
+      apagado: p.power === 0,
+      fuera: p.power !== 0 && p.enRango === false,
+    })),
+    conTiempo[conTiempo.length - 1].t
+  );
+  const svg = svgGrafica(
+    adelgazar(conTiempo),
+    opts.titulo || `${etiqueta(e)} · ${horas} h`,
+    tramos
+  );
   if (!svg) {
     return { texto: `*${etiqueta(e)}*\nLas muestras no traen temperaturas.\n\n${PIE_MENU}` };
   }
