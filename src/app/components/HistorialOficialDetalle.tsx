@@ -1,5 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchBuscarDatosOficiales } from '../api/datosOficiales';
+import {
+  claveLectura,
+  fetchLecturasDesde,
+  fetchLecturasEnVivo,
+  fetchLecturasRango,
+  fetchLecturasRecientes,
+  fusionarLecturas,
+} from '../api/lecturasLocales';
 import { parseTelemetryTimestampClient } from '../lib/telemetryTimezone';
 import type {
   BuscarDatosOficialesResponse,
@@ -86,6 +94,7 @@ import {
   Braces,
   FlaskConical,
   Settings2,
+  Radio,
 } from 'lucide-react';
 
 const HORAS_DEFECTO = 12;
@@ -176,6 +185,102 @@ export function HistorialOficialDetalle({
   const [configSaving, setConfigSaving] = useState(false);
   const respuestaRef = useRef(respuesta);
   respuestaRef.current = respuesta;
+  const [enVivoCargando, setEnVivoCargando] = useState(false);
+  const [avisoEnVivo, setAvisoEnVivo] = useState<string | null>(null);
+  const [nuevasClaves, setNuevasClaves] = useState<Set<string>>(() => new Set());
+  const seguimientoRef = useRef(true);
+  const cursorRef = useRef<string | null>(null);
+  const resalteTimer = useRef<number | null>(null);
+
+  const recortarAcceso = useCallback(
+    (datos: DatoOficialHistorial[]) => {
+      if (!accessFrom) return datos;
+      const limite = parseTelemetryTimestampClient(accessFrom);
+      if (Number.isNaN(limite)) return datos;
+      return datos.filter((row) => {
+        const ts = parseTelemetryTimestampClient(row.created_at ?? row.fecha ?? null);
+        return !Number.isNaN(ts) && ts >= limite;
+      });
+    },
+    [accessFrom]
+  );
+
+  const aplicarVentana = useCallback(
+    (
+      datos: DatoOficialHistorial[],
+      desdeIso: string | null,
+      hastaIso: string | null,
+      ultima: string | null,
+      opts?: { seguir?: boolean; ajustarFechas?: boolean }
+    ) => {
+      const recortados = recortarAcceso(datos);
+      setRespuesta({
+        code: 200,
+        message: 'ok',
+        data: {
+          imei,
+          fecha_inicial: desdeIso ?? '',
+          fecha_final: hastaIso ?? '',
+          total_datos: recortados.length,
+          datos: recortados,
+        },
+      });
+      setFiltroVistaMs(null);
+      setError(null);
+      if (opts?.ajustarFechas !== false) {
+        if (desdeIso) {
+          const desde = new Date(desdeIso);
+          if (!Number.isNaN(desde.getTime())) {
+            setDesdeStr(dateToDatetimeLocalInTz(desde, displayTz.iana));
+          }
+        }
+        if (hastaIso) {
+          const hasta = new Date(hastaIso);
+          if (!Number.isNaN(hasta.getTime())) {
+            setHastaStr(dateToDatetimeLocalInTz(hasta, displayTz.iana));
+          }
+        }
+      }
+      cursorRef.current = ultima ?? hastaIso;
+      seguimientoRef.current = opts?.seguir !== false;
+      setPage(1);
+    },
+    [imei, displayTz.iana, recortarAcceso]
+  );
+
+  const incorporar = useCallback(
+    (nuevos: DatoOficialHistorial[], opts?: { irAlInicio?: boolean }) => {
+      const actuales = respuestaRef.current?.data.datos ?? [];
+      const { datos, añadidos } = fusionarLecturas(actuales, recortarAcceso(nuevos));
+      if (añadidos.length === 0) return false;
+      const ultimo = datos[datos.length - 1];
+      const hastaIso = ultimo?.created_at ?? ultimo?.fecha ?? null;
+      setRespuesta({
+        code: 200,
+        message: 'ok',
+        data: {
+          imei,
+          fecha_inicial: respuestaRef.current?.data.fecha_inicial ?? '',
+          fecha_final: hastaIso ?? '',
+          total_datos: datos.length,
+          datos,
+        },
+      });
+      if (hastaIso) {
+        cursorRef.current = hastaIso;
+        const hasta = new Date(hastaIso);
+        if (!Number.isNaN(hasta.getTime())) {
+          setHastaStr(dateToDatetimeLocalInTz(hasta, displayTz.iana));
+        }
+      }
+      if (opts?.irAlInicio) setPage(1);
+      setNuevasClaves(new Set(añadidos));
+      if (resalteTimer.current != null) window.clearTimeout(resalteTimer.current);
+      resalteTimer.current = window.setTimeout(() => setNuevasClaves(new Set()), 2500);
+      return true;
+    },
+    [imei, displayTz.iana, recortarAcceso]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -267,19 +372,72 @@ export function HistorialOficialDetalle({
       setError('La fecha inicial debe ser anterior a la fecha final.');
       return false;
     }
-    // Buscar explícito: nueva consulta (puede ampliar ventana).
+    const span = ff.getTime() - fi.getTime();
+    if (span <= 24 * 60 * 60 * 1000) {
+      try {
+        const local = await fetchLecturasRango(codigo, imei, fi, ff);
+        if (local.fuente === 'local') {
+          setCargando(true);
+          setAvisoEnVivo(null);
+          aplicarVentana(local.datos, local.desde ?? fi.toISOString(), local.hasta ?? ff.toISOString(), local.ultima, {
+            seguir: ff.getTime() >= Date.now() - 2 * 60 * 1000,
+            ajustarFechas: false,
+          });
+          setCargando(false);
+          return true;
+        }
+      } catch {
+        // Una semana o un mes, o un fallo local, siguen en la API externa.
+      }
+    }
+    seguimientoRef.current = false;
     return cargarRango(fi, ff, { usarCacheSiCubre: false });
-  }, [desdeStr, hastaStr, displayTz, cargarRango]);
+  }, [desdeStr, hastaStr, displayTz, cargarRango, codigo, imei, aplicarVentana]);
 
   const cargarUltimasHoras = useCallback(async () => {
-    const rango = rangoUltimasHorasInTz(HORAS_DEFECTO, displayTz);
-    const fi = parseDatetimeLocalInTz(rango.desde, displayTz);
-    const ff = parseDatetimeLocalInTz(rango.hasta, displayTz);
-    if (fi == null || ff == null) return;
-    await cargarRango(fi, ff, { usarCacheSiCubre: false });
-  }, [displayTz, cargarRango]);
+    setCargando(true);
+    setError(null);
+    setAvisoEnVivo(null);
+    try {
+      const res = await fetchLecturasRecientes(codigo, imei);
+      aplicarVentana(res.datos, res.desde, res.hasta, res.ultima, {
+        seguir: true,
+        ajustarFechas: true,
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Error al cargar historial');
+      setRespuesta(null);
+    } finally {
+      setCargando(false);
+    }
+  }, [codigo, imei, aplicarVentana]);
+
+  const pedirEnVivo = useCallback(async () => {
+    setEnVivoCargando(true);
+    setAvisoEnVivo(null);
+    seguimientoRef.current = true;
+    try {
+      const res = await fetchLecturasEnVivo(codigo, imei);
+      setError(null);
+      const agrego = res.datos.length > 0 && incorporar(res.datos, { irAlInicio: true });
+      if (res.ultima) cursorRef.current = res.ultima;
+      setAvisoEnVivo(
+        agrego
+          ? `Se añadieron ${res.datos.length} lecturas nuevas.`
+          : 'La API externa no tiene lecturas más nuevas que las ya guardadas.'
+      );
+    } catch (e) {
+      setAvisoEnVivo(e instanceof Error ? e.message : 'No se pudo consultar la API externa');
+    } finally {
+      setEnVivoCargando(false);
+    }
+  }, [codigo, imei, incorporar]);
+
+  const focusRef = useRef(focusRango);
+  focusRef.current = focusRango;
 
   useEffect(() => {
+    if (focusRef.current) return;
     let cancelled = false;
     (async () => {
       const rango = rangoUltimasHorasInTz(HORAS_DEFECTO, displayTz);
@@ -292,13 +450,12 @@ export function HistorialOficialDetalle({
       setCargando(true);
       setError(null);
       try {
-        const res = await fetchBuscarDatosOficiales(codigo, imei, {
-          fechaInicial: fi,
-          fechaFinal: ff,
-        });
-        if (!cancelled) {
-          setRespuesta(res);
-          setFiltroVistaMs(null);
+        const res = await fetchLecturasRecientes(codigo, imei);
+        if (!cancelled && !focusRef.current) {
+          aplicarVentana(res.datos, res.desde, res.hasta, res.ultima, {
+            seguir: true,
+            ajustarFechas: true,
+          });
         }
       } catch (e) {
         if (!cancelled) {
@@ -316,7 +473,7 @@ export function HistorialOficialDetalle({
     };
     // Solo al cambiar equipo / zona de visualización
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [codigo, imei, displayTz.iana]);
+  }, [codigo, imei, displayTz.iana, aplicarVentana]);
 
   useEffect(() => {
     if (focusRango == null) return;
@@ -324,15 +481,71 @@ export function HistorialOficialDetalle({
     const ff = new Date(focusRango.hastaIso);
     if (Number.isNaN(fi.getTime()) || Number.isNaN(ff.getTime())) return;
     if (fi.getTime() >= ff.getTime()) return;
+    seguimientoRef.current = false;
 
-    void cargarRango(fi, ff, { usarCacheSiCubre: true });
+    const span = ff.getTime() - fi.getTime();
+    if (span <= 26 * 60 * 60 * 1000) {
+      void fetchLecturasRango(codigo, imei, fi, ff)
+        .then((local) => {
+          if (focusRef.current?.token !== focusRango.token) return;
+          if (
+            local.fuente === 'local' &&
+            local.datos.length > 0 &&
+            datosCubrenRangoMs(local.datos, fi.getTime(), ff.getTime())
+          ) {
+            aplicarVentana(
+              local.datos,
+              local.desde ?? fi.toISOString(),
+              local.hasta ?? ff.toISOString(),
+              local.ultima,
+              { seguir: false, ajustarFechas: true }
+            );
+            setCargando(false);
+            return;
+          }
+          void cargarRango(fi, ff, { usarCacheSiCubre: true });
+        })
+        .catch(() => {
+          void cargarRango(fi, ff, { usarCacheSiCubre: true });
+        });
+    } else {
+      void cargarRango(fi, ff, { usarCacheSiCubre: true });
+    }
 
     requestAnimationFrame(() => {
       document
         .getElementById(sectionId)
         ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
-  }, [focusRango, cargarRango, sectionId]);
+  }, [focusRango, cargarRango, sectionId, codigo, imei, aplicarVentana]);
+
+  useEffect(() => {
+    let stop = false;
+    const tick = async () => {
+      if (stop || !seguimientoRef.current) return;
+      if (document.visibilityState === 'hidden') return;
+      const after = cursorRef.current;
+      if (!after) return;
+      try {
+        const res = await fetchLecturasDesde(codigo, imei, after);
+        if (stop || res.datos.length === 0) return;
+        incorporar(res.datos);
+        if (res.ultima) cursorRef.current = res.ultima;
+      } catch {
+        // El siguiente ciclo vuelve a intentar sin tapar la gráfica.
+      }
+    };
+    const id = window.setInterval(() => void tick(), 20_000);
+    const alVolver = () => {
+      if (document.visibilityState === 'visible') void tick();
+    };
+    document.addEventListener('visibilitychange', alVolver);
+    return () => {
+      stop = true;
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', alVolver);
+    };
+  }, [codigo, imei, incorporar]);
 
   const datosBase: DatoOficialHistorial[] = respuesta?.data.datos ?? [];
   const datosCompletos = useMemo(() => {
@@ -356,7 +569,7 @@ export function HistorialOficialDetalle({
 
   useEffect(() => {
     setPage(1);
-  }, [datosCompletos.length, pageSize]);
+  }, [pageSize]);
 
   const tableKeysResolved = useMemo(
     () => resolveTableColumnKeys(vistaPrefs.tableKeys),
@@ -485,7 +698,7 @@ export function HistorialOficialDetalle({
             </CardTitle>
             <p className="text-sm text-muted-foreground font-normal mt-1">
               {embedded
-                ? `Últimas ${HORAS_DEFECTO} h · ${nombreContenedor} · ${displayTz.label}`
+                ? `Últimas ${HORAS_DEFECTO} h de la última transmisión · ${nombreContenedor} · ${displayTz.label}`
                 : (
                   <>
                     Telemetría certificada ·{' '}
@@ -511,10 +724,21 @@ export function HistorialOficialDetalle({
               variant="outline"
               disabled={cargando}
               onClick={() => void cargarUltimasHoras()}
-              title={`Recargar últimas ${HORAS_DEFECTO} h`}
+              title="Últimas 12 h de la última transmisión guardada"
             >
               <RefreshCw className={cn('h-4 w-4 mr-1', cargando && 'animate-spin')} />
               Últimas {HORAS_DEFECTO} h
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={enVivoCargando}
+              onClick={() => void pedirEnVivo()}
+              title="Pide a la API externa solo lo posterior a la última lectura guardada"
+            >
+              <Radio className={cn('h-4 w-4 mr-1', enVivoCargando && 'animate-pulse')} />
+              En vivo
             </Button>
             <Button
               type="button"
@@ -719,10 +943,14 @@ export function HistorialOficialDetalle({
             </div>
           </div>
 
+          {avisoEnVivo != null && (
+            <p className="text-xs text-muted-foreground">{avisoEnVivo}</p>
+          )}
+
           {cargando && (
             <div className="flex items-center justify-center py-16 text-muted-foreground gap-3">
               <RefreshCw className="h-8 w-8 animate-spin" />
-              Cargando datos oficiales…
+              Cargando lecturas…
             </div>
           )}
 
@@ -757,6 +985,7 @@ export function HistorialOficialDetalle({
                   {filtroVistaMs != null
                     ? ` · Filtro sobre ${datosBase.length} registros en memoria`
                     : ` · Registros: ${respuesta.data.total_datos}`}
+                  {' · Las lecturas nuevas se añaden solas. En vivo pide a la API solo lo que falta.'}
                 </p>
               )}
 
@@ -868,6 +1097,9 @@ export function HistorialOficialDetalle({
                             return (
                             <TableRow
                               key={claveFilaHistorial(row, idxGlobal)}
+                              className={cn(
+                                nuevasClaves.has(claveLectura(row)) && 'bg-emerald-50'
+                              )}
                             >
                               <TableCell className="text-xs tabular-nums whitespace-nowrap sticky left-0 bg-card z-10">
                                 {celdaVistaHistorial(

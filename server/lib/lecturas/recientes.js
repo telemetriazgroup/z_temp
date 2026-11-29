@@ -1,0 +1,303 @@
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { query } from '../db.js';
+import { deviceRowKey, ultimaActualizacionMs } from '../telemetry.js';
+import { fetchHistorialRango, timestampRegistroHistorial } from '../historicalTelemetry.js';
+
+const sqlPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../sql/006_lectura_reciente.sql');
+
+const H12 = 12 * 60 * 60 * 1000;
+const H24 = 24 * 60 * 60 * 1000;
+const COBERTURA_MINIMA_MS = 11 * 60 * 60 * 1000;
+
+let listo = false;
+
+export async function ensureLecturasSchema() {
+  if (listo) return true;
+  await query(fs.readFileSync(sqlPath, 'utf8'));
+  listo = true;
+  return true;
+}
+
+export function debeRellenar(coberturaMs, yaIntento) {
+  if (yaIntento) return false;
+  return !(coberturaMs >= COBERTURA_MINIMA_MS);
+}
+
+function filaDeEquipo(dispositivo) {
+  if (!dispositivo?.imei || !dispositivo?.codigo) return null;
+  const ms = ultimaActualizacionMs(dispositivo.ultima_actualizacion);
+  if (Number.isNaN(ms)) return null;
+  const lecturaAt = new Date(ms).toISOString();
+  const dato = dispositivo.ultimo_dato && typeof dispositivo.ultimo_dato === 'object'
+    ? dispositivo.ultimo_dato
+    : {};
+  return {
+    row_key: deviceRowKey(dispositivo),
+    imei: String(dispositivo.imei),
+    codigo: String(dispositivo.codigo),
+    lectura_at: lecturaAt,
+    payload: {
+      ...dato,
+      created_at: dato.created_at ?? lecturaAt,
+      fecha: dato.fecha ?? dispositivo.ultima_actualizacion ?? lecturaAt,
+    },
+  };
+}
+
+function filaDeHistorial(codigo, imei, row) {
+  const ms = timestampRegistroHistorial(row);
+  if (Number.isNaN(ms)) return null;
+  const lecturaAt = new Date(ms).toISOString();
+  return {
+    row_key: `${codigo}-${imei}`,
+    imei: String(imei),
+    codigo: String(codigo),
+    lectura_at: lecturaAt,
+    payload: {
+      ...row,
+      created_at: row.created_at ?? row.fecha ?? lecturaAt,
+    },
+  };
+}
+
+async function insertar(filas, { reemplazar = false } = {}) {
+  if (!filas.length) return 0;
+  await ensureLecturasSchema();
+  const conflicto = reemplazar
+    ? `ON CONFLICT (row_key, lectura_at) DO UPDATE SET payload = EXCLUDED.payload`
+    : `ON CONFLICT (row_key, lectura_at) DO NOTHING`;
+  const r = await query(
+    `INSERT INTO lectura_reciente (row_key, imei, codigo, lectura_at, payload)
+     SELECT row_key, imei, codigo, lectura_at, payload
+     FROM jsonb_to_recordset($1::jsonb) AS x(
+       row_key text, imei text, codigo text, lectura_at timestamptz, payload jsonb
+     )
+     ${conflicto}`,
+    [JSON.stringify(filas)]
+  );
+  return r.rowCount ?? 0;
+}
+
+async function podar24h() {
+  await query(
+    `DELETE FROM lectura_reciente r
+     USING (
+       SELECT row_key, max(lectura_at) AS ultima
+       FROM lectura_reciente
+       GROUP BY row_key
+     ) m
+     WHERE r.row_key = m.row_key
+       AND r.lectura_at < m.ultima - interval '24 hours'`
+  );
+}
+
+export async function guardarLecturasDeFlota(dispositivos) {
+  const filas = [];
+  for (const dispositivo of dispositivos ?? []) {
+    const fila = filaDeEquipo(dispositivo);
+    if (fila) filas.push(fila);
+  }
+  if (!filas.length) return 0;
+  const n = await insertar(filas);
+  await podar24h();
+  return n;
+}
+
+let guardando = false;
+
+export function guardarLecturasDeFlotaEnBackground(dispositivos) {
+  if (guardando) return;
+  guardando = true;
+  guardarLecturasDeFlota(dispositivos)
+    .catch((e) => console.warn('[lecturas] flota', e.message))
+    .finally(() => {
+      guardando = false;
+    });
+}
+
+async function ultimaDe(rowKey) {
+  const r = await query(
+    `SELECT max(lectura_at) AS ultima FROM lectura_reciente WHERE row_key = $1`,
+    [rowKey]
+  );
+  const ultima = r.rows[0]?.ultima;
+  return ultima ? new Date(ultima) : null;
+}
+
+function puntoDesdeFila(row) {
+  const iso = new Date(row.lectura_at).toISOString();
+  const payload = row.payload ?? {};
+  return {
+    ...payload,
+    created_at: iso,
+    fecha: payload.fecha ?? payload.created_at ?? iso,
+  };
+}
+
+function coberturaDe(datos, ultima) {
+  if (!datos.length || !ultima) return 0;
+  const primero = new Date(datos[0].created_at).getTime();
+  if (Number.isNaN(primero)) return 0;
+  return ultima.getTime() - primero;
+}
+
+async function leerEntre(rowKey, desde, hasta) {
+  const r = await query(
+    `SELECT payload, lectura_at
+     FROM lectura_reciente
+     WHERE row_key = $1 AND lectura_at >= $2 AND lectura_at <= $3
+     ORDER BY lectura_at ASC`,
+    [rowKey, desde, hasta]
+  );
+  return r.rows.map(puntoDesdeFila);
+}
+
+async function rellenoHecho(rowKey, ancla) {
+  const r = await query(`SELECT ancla FROM lectura_relleno WHERE row_key = $1`, [rowKey]);
+  const previa = r.rows[0]?.ancla;
+  if (!previa || !ancla) return false;
+  // Un intento cubre la misma última lectura y las que lleguen dentro de las 12 h.
+  // Si el equipo vuelve mucho después, se vuelve a completar esa ventana.
+  return new Date(ancla).getTime() - new Date(previa).getTime() < H12;
+}
+
+async function marcarRelleno(rowKey, ancla) {
+  await query(
+    `INSERT INTO lectura_relleno (row_key, ancla, intentado_at)
+     VALUES ($1, $2, now())
+     ON CONFLICT (row_key) DO UPDATE SET ancla = EXCLUDED.ancla, intentado_at = now()`,
+    [rowKey, ancla]
+  );
+}
+
+async function traerYGuardar(codigo, imei, desde, hasta) {
+  const data = await fetchHistorialRango(codigo, imei, desde, hasta);
+  const filas = [];
+  for (const row of data?.datos ?? []) {
+    const fila = filaDeHistorial(codigo, imei, row);
+    if (fila) filas.push(fila);
+  }
+  await insertar(filas, { reemplazar: true });
+  await podar24h();
+  return filas;
+}
+
+function respuesta(datos, extra) {
+  const horas = datos.map((d) => new Date(d.created_at).getTime()).filter((n) => !Number.isNaN(n));
+  const desde = horas.length ? new Date(Math.min(...horas)).toISOString() : null;
+  const hasta = horas.length ? new Date(Math.max(...horas)).toISOString() : null;
+  return { datos, desde, hasta, ...extra };
+}
+
+/** Últimas 12 h respecto de la última transmisión guardada, no respecto de ahora. */
+export async function lecturasRecientes({ codigo, imei }) {
+  await ensureLecturasSchema();
+  const rowKey = `${codigo}-${imei}`;
+  let ultima = await ultimaDe(rowKey);
+  if (!ultima) {
+    const hasta = new Date();
+    const desde = new Date(hasta.getTime() - H12);
+    try {
+      await traerYGuardar(codigo, imei, desde, hasta);
+    } catch (e) {
+      console.warn('[lecturas] relleno inicial', rowKey, e.message);
+    }
+    ultima = await ultimaDe(rowKey);
+    if (!ultima) return respuesta([], { ultima: null, fuente: 'local', completa: false });
+  }
+  const desde = new Date(ultima.getTime() - H12);
+  let datos = await leerEntre(rowKey, desde, ultima);
+  let cobertura = coberturaDe(datos, ultima);
+  const ya = await rellenoHecho(rowKey, ultima);
+  if (debeRellenar(cobertura, ya)) {
+    try {
+      await traerYGuardar(codigo, imei, desde, ultima);
+      await marcarRelleno(rowKey, ultima);
+      datos = await leerEntre(rowKey, desde, ultima);
+      cobertura = coberturaDe(datos, ultima);
+    } catch (e) {
+      console.warn('[lecturas] relleno', rowKey, e.message);
+    }
+  }
+  return respuesta(datos, {
+    ultima: ultima.toISOString(),
+    fuente: 'local',
+    completa: cobertura >= COBERTURA_MINIMA_MS,
+  });
+}
+
+/** Lecturas locales estrictamente posteriores a `after`. */
+export async function lecturasDesde({ codigo, imei, after }) {
+  await ensureLecturasSchema();
+  const rowKey = `${codigo}-${imei}`;
+  const desde = new Date(after);
+  if (Number.isNaN(desde.getTime())) return respuesta([], { ultima: null, fuente: 'local' });
+  const r = await query(
+    `SELECT payload, lectura_at
+     FROM lectura_reciente
+     WHERE row_key = $1 AND lectura_at > $2
+     ORDER BY lectura_at ASC`,
+    [rowKey, desde]
+  );
+  const datos = r.rows.map(puntoDesdeFila);
+  const ultimaIso = r.rows.at(-1)
+    ? new Date(r.rows.at(-1).lectura_at).toISOString()
+    : new Date(after).toISOString();
+  return respuesta(datos, { ultima: ultimaIso, fuente: 'local' });
+}
+
+/**
+ * Pide a la API solo lo posterior a la última lectura guardada y lo deja en la base.
+ * Devuelve únicamente las lecturas nuevas.
+ */
+export async function lecturasEnVivo({ codigo, imei }) {
+  await ensureLecturasSchema();
+  const rowKey = `${codigo}-${imei}`;
+  const ultima = await ultimaDe(rowKey);
+  const hasta = new Date();
+  const piso = new Date(hasta.getTime() - H24);
+  const desde = ultima
+    ? new Date(Math.max(ultima.getTime(), piso.getTime()))
+    : new Date(hasta.getTime() - H12);
+  let filas = [];
+  try {
+    filas = await traerYGuardar(codigo, imei, desde, hasta);
+  } catch (e) {
+    const err = new Error(e.message || 'La API externa no respondió');
+    err.status = 502;
+    throw err;
+  }
+  const corte = ultima ? ultima.getTime() : 0;
+  const nuevas = filas
+    .filter((f) => new Date(f.lectura_at).getTime() > corte)
+    .sort((a, b) => new Date(a.lectura_at) - new Date(b.lectura_at));
+  const datos = nuevas.map((f) => ({
+    ...f.payload,
+    created_at: f.lectura_at,
+    fecha: f.payload?.fecha ?? f.payload?.created_at ?? f.lectura_at,
+  }));
+  return respuesta(datos, {
+    ultima: nuevas.at(-1)?.lectura_at ?? ultima?.toISOString() ?? null,
+    fuente: 'api',
+  });
+}
+
+/** Rango dentro de las 24 h locales. Si pide días anteriores, la fuente es la API externa. */
+export async function lecturasRango({ codigo, imei, desde, hasta }) {
+  await ensureLecturasSchema();
+  const rowKey = `${codigo}-${imei}`;
+  const ini = new Date(desde);
+  const fin = new Date(hasta);
+  if (Number.isNaN(ini.getTime()) || Number.isNaN(fin.getTime()) || ini >= fin) {
+    return { fuente: 'externa', datos: [] };
+  }
+  const ultima = await ultimaDe(rowKey);
+  const limite = (ultima ? ultima.getTime() : Date.now()) - H24;
+  if (ini.getTime() < limite - 60_000 || fin.getTime() - ini.getTime() > H24) {
+    return { fuente: 'externa', datos: [] };
+  }
+  const datos = await leerEntre(rowKey, ini, fin);
+  return respuesta(datos, { ultima: ultima?.toISOString() ?? null, fuente: 'local' });
+}

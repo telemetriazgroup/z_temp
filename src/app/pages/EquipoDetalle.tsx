@@ -361,6 +361,17 @@ export default function EquipoDetalle() {
     []
   );
 
+  useEffect(() => {
+    const desde = searchParams.get('desde');
+    const hasta = searchParams.get('hasta');
+    if (!desde || !hasta) return;
+    const inicio = new Date(desde).getTime();
+    const fin = new Date(hasta).getTime();
+    if (Number.isNaN(inicio) || Number.isNaN(fin)) return;
+    const hastaIso = fin <= inicio ? new Date(inicio + 60_000).toISOString() : hasta;
+    setHistorialFocus({ token: Date.now(), desdeIso: desde, hastaIso });
+  }, [searchParams]);
+
   const fetchDispositivoActual = useCallback(async (): Promise<DispositivoUltimoEstado | null> => {
     // Al abrir un equipo, recargamos la flota completa (actualiza listado en caché)
     // y devolvemos el dispositivo seleccionado.

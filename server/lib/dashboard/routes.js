@@ -16,6 +16,13 @@ import {
   captureDashboardSnapshotSafe,
 } from './snapshot.js';
 import { getSyncState, loadCurrentDispositivos } from './fleetStore.js';
+import { listarEventosMonitoreo } from '../monitoreo/store.js';
+import {
+  lecturasDesde,
+  lecturasEnVivo,
+  lecturasRango,
+  lecturasRecientes,
+} from '../lecturas/recientes.js';
 import { getLinkStatuses, getLinkProbeHistory } from './linkHealth.js';
 import {
   listDevicesPendingReview,
@@ -53,6 +60,29 @@ function restrictedImeis(user) {
         .filter((imei) => imei && imei !== 'all')
     ),
   ];
+}
+
+async function equipoVisible(req, codigo, imei) {
+  const user = resolveAccessUser(req);
+  if (isSuper(req, user)) return true;
+  let dispositivos = [];
+  try {
+    dispositivos = await loadCurrentDispositivos();
+  } catch {
+    return false;
+  }
+  return filterDispositivosForUser(dispositivos, user).some(
+    (d) =>
+      String(d.imei) === String(imei) &&
+      String(d.codigo).toUpperCase() === String(codigo).toUpperCase()
+  );
+}
+
+function parametrosEquipo(origen) {
+  const codigo = String(origen?.codigo ?? '').trim();
+  const imei = String(origen?.imei ?? '').trim();
+  if (!codigo || !imei) return null;
+  return { codigo, imei };
 }
 
 function nombreDeEquipo(device) {
@@ -350,6 +380,44 @@ export function createDashboardRouter() {
     } catch (e) {
       res.status(500).json({ ok: false, error: e.message });
     }
+  });
+
+  async function conEquipo(req, res, origen, fn) {
+    const params = parametrosEquipo(origen);
+    if (!params) {
+      res.status(400).json({ ok: false, error: 'Falta codigo o imei' });
+      return;
+    }
+    if (!(await equipoVisible(req, params.codigo, params.imei))) {
+      res.status(403).json({ ok: false, error: 'Sin acceso a ese equipo' });
+      return;
+    }
+    try {
+      const data = await fn(params);
+      res.json({ ok: true, ...data });
+    } catch (e) {
+      res.status(e.status || 500).json({ ok: false, error: e.message });
+    }
+  }
+
+  router.get('/lecturas/recientes', async (req, res) => {
+    await conEquipo(req, res, req.query, (params) => lecturasRecientes(params));
+  });
+
+  router.get('/lecturas/desde', async (req, res) => {
+    await conEquipo(req, res, req.query, (params) =>
+      lecturasDesde({ ...params, after: req.query.after })
+    );
+  });
+
+  router.get('/lecturas/rango', async (req, res) => {
+    await conEquipo(req, res, req.query, (params) =>
+      lecturasRango({ ...params, desde: req.query.desde, hasta: req.query.hasta })
+    );
+  });
+
+  router.post('/lecturas/en-vivo', async (req, res) => {
+    await conEquipo(req, res, req.body ?? {}, (params) => lecturasEnVivo(params));
   });
 
   router.post('/devices/:rowKey/review', async (req, res) => {

@@ -4,8 +4,8 @@ import { narrarEstadoGrupo, redactarRelatoGrupo } from './analisisChat.js';
 import { planUmbralAviso } from '../alertEngine.js';
 import { puedeAvisarDeNuevo } from './gruposAlerta.js';
 
-assert.equal(celdaTablaAlerta('evaporation_coil', 120), '—');
-assert.equal(celdaTablaAlerta('evaporation_coil', -80), '—');
+assert.equal(celdaTablaAlerta('evaporation_coil', 120), '-');
+assert.equal(celdaTablaAlerta('evaporation_coil', -80), '-');
 assert.equal(celdaTablaAlerta('evaporation_coil', -20), '-20.0');
 assert.equal(celdaTablaAlerta('cargo_1_temp', -40), '—');
 assert.equal(celdaTablaAlerta('cargo_1_temp', -18), '-18.0');

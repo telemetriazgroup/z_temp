@@ -78,6 +78,28 @@ export function incidenteVisibleParaUser(
   return userMayAccessDataAt(user, inc.imei, at);
 }
 
+/** YYYY-MM-DD del instante en America/Lima. Un ISO en UTC no se corta por los 10 primeros caracteres. */
+export function diaEnLima(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const fecha = new Date(iso);
+  if (Number.isNaN(fecha.getTime())) return null;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Lima',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(fecha);
+}
+
+/** El día del listado es el del envío en GMT-5, no el día UTC ni el día de referencia del umbral. */
+export function incidenteDiaKey(inc: {
+  enviadoAt?: string | null;
+  endedAt?: string | null;
+  diaCalendario?: string | null;
+}): string {
+  return diaEnLima(inc.enviadoAt) || diaEnLima(inc.endedAt) || inc.diaCalendario || '';
+}
+
 export function diaRelativoLabel(diaCalendario: string, hoy: string, ayer: string): string {
   if (diaCalendario === hoy) return 'Hoy';
   if (diaCalendario === ayer) return 'Ayer';

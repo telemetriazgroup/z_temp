@@ -23,6 +23,8 @@ import {
 import { resolveUserEffectiveImeis } from '../gruposEquiposRepository.js';
 import { dispositivoPermitido, imeisDuplicadosEn } from '../asignacionEquipo.js';
 import { pickTelemetryFromDispositivo } from '../senal/telemetry.js';
+import { registrarEventosMonitoreoEnBackground } from '../monitoreo/ciclo.js';
+import { guardarLecturasDeFlotaEnBackground } from '../lecturas/recientes.js';
 
 function conexionOf(d) {
   if (d?.ausente_api === true) return 'historial';
@@ -236,6 +238,8 @@ export async function captureDashboardSnapshot({ trigger = 'interval' } = {}) {
 
   const stored = await loadCurrentDispositivos();
   if (stored.length > 0) {
+    registrarEventosMonitoreoEnBackground(stored);
+    guardarLecturasDeFlotaEnBackground(stored);
     try {
       await upsertKnownDevices(stored);
     } catch (e) {

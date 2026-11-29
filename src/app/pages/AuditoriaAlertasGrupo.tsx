@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '../components/ui/button';
+import { Input } from '../components/ui/input';
 
 interface FilaAlerta {
   jid: string;
@@ -38,6 +39,21 @@ function headers(): HeadersInit {
     /* sin sesión */
   }
   return h;
+}
+
+const FILTROS = [
+  { id: 'todos', label: 'Todos' },
+  { id: 'Sin novedad', label: 'Sin novedad' },
+  { id: 'Cobertura inestable', label: 'Cobertura inestable' },
+  { id: 'Apagado', label: 'Apagado' },
+  { id: 'Fuera de rango', label: 'Fuera de rango' },
+] as const;
+
+function tonoDe(titulo: string): string {
+  if (titulo === 'Sin novedad') return 'bg-emerald-50 text-emerald-800';
+  if (titulo === 'Cobertura inestable') return 'bg-orange-50 text-orange-800';
+  if (titulo === 'Apagado' || titulo === 'Fuera de rango') return 'bg-red-50 text-red-800';
+  return '';
 }
 
 function momento(iso: string | null): string {

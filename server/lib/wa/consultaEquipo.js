@@ -372,12 +372,12 @@ const COLUMNAS_EXTRA = [
   { key: 'relative_humidity', titulo: 'Humedad', ancho: 72 },
 ];
 
-/** Fuera del rango de la tabla del sistema, o sin número, se muestra como —. */
+/** Fuera del rango de la tabla del sistema, o sin número, se muestra como -. */
 export function celdaTablaAlerta(key, value) {
   const n = num(value);
-  if (n == null) return '—';
+  if (n == null) return '-';
   const rango = RANGOS_TABLA[key];
-  if (!rango || n < rango[0] || n > rango[1]) return '—';
+  if (!rango || n < rango[0] || n > rango[1]) return '-';
   if (key === 'relative_humidity' || key === 'line_voltage' || key === 'line_frequency') {
     return Number.isInteger(n) ? String(n) : n.toFixed(1);
   }

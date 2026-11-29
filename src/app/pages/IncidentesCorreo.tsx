@@ -13,6 +13,7 @@ import {
   userHasCorreoIncidentAccess,
   incidenteVisibleParaUser,
   diaRelativoLabel,
+  incidenteDiaKey,
   tipoEventoLabel,
 } from '../modules/correo/incidentAccess';
 import { formatUmbralAlerta } from '../modules/correo/types';

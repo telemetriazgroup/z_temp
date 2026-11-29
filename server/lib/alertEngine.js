@@ -951,6 +951,7 @@ async function sendRecuperacionEnRangoMail({
       endedAt: recovered.endedAt,
       recuperadoAt: recovered.endedAt,
       umbralesEnviados,
+      diaCalendario: todayKey(new Date()),
       estado: 'pendiente',
       subject: `Fuera de rango detectado · ${horasDetectadas} h`,
       descripcion: descripcionFuera,
