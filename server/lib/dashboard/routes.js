@@ -357,6 +357,8 @@ export function createDashboardRouter() {
       const data = await listarEventosMonitoreo({
         tipo: req.query.tipo,
         q: req.query.q,
+        desde: req.query.desde,
+        hasta: req.query.hasta,
         limite: req.query.limite,
       });
       res.json({ ok: true, data });

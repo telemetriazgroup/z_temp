@@ -526,6 +526,12 @@ export type DashboardSyncLink = {
   latencyMs?: number | null;
   error?: string | null;
   deviceCount?: number;
+  resumen?: {
+    total?: number | null;
+    online?: number | null;
+    wait?: number | null;
+    offline?: number | null;
+  } | null;
   checked_at?: string | null;
   latency_ms?: number | null;
   error_message?: string | null;

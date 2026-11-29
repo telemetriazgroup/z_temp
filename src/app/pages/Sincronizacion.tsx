@@ -168,6 +168,12 @@ export default function Sincronizacion() {
                   {count != null ? `${count} equipos` : '—'}
                   {latency != null ? ` · ${latency} ms` : ''}
                 </p>
+                {link.resumen && (
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {link.resumen.online ?? '—'} en línea · {link.resumen.wait ?? '—'} espera ·{' '}
+                    {link.resumen.offline ?? '—'} sin cobertura
+                  </p>
+                )}
                 {link.checked_at && (
                   <p className="text-[11px] text-muted-foreground mt-1">
                     {formatWhen(link.checked_at)}

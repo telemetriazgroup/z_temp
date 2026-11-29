@@ -155,43 +155,61 @@ export async function guardarMuestrasEvento(id, muestras) {
   );
 }
 
-export async function listarEventosMonitoreo({ tipo = null, q = null, limite = 300 } = {}) {
+function instanteLima(fecha, fin) {
+  if (fecha == null || String(fecha).trim() === '') return null;
+  const s = String(fecha).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    return new Date(`${s}T${fin ? '23:59:59' : '00:00:00'}-05:00`);
+  }
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Sin búsqueda: los 60 más recientes.
+ * Con nombre de equipo y sin fechas: solo los últimos 7 días de ese equipo.
+ * Con fechas: el tramo pedido, con tope de 500 filas.
+ */
+export async function listarEventosMonitoreo({ tipo = null, q = null, desde = null, hasta = null, limite = null } = {}) {
   await ensureMonitoreoSchema();
-  const lim = Math.min(Math.max(Number(limite) || 300, 1), 500);
   const busca = q?.trim() ? `%${q.trim()}%` : null;
   const tipoOk = ['fuera_rango', 'apagado', 'cobertura_inestable', 'cambio_set'].includes(tipo)
     ? tipo
     : null;
-  const [lista, conteos] = await Promise.all([
-    query(
-      `SELECT id, row_key, imei, codigo, nombre, tipo, desde, hasta, abierto,
-              set_point, set_anterior, margen_bajo, margen_alto, detalle
-       FROM monitoreo_evento
-       WHERE ($1::text IS NULL OR tipo = $1)
-         AND (
-           $2::text IS NULL
-           OR nombre ILIKE $2
-           OR imei ILIKE $2
-           OR row_key ILIKE $2
-           OR codigo ILIKE $2
-         )
-       ORDER BY abierto DESC, hasta DESC
-       LIMIT $3`,
-      [tipoOk, busca, lim]
-    ),
-    query(
-      `SELECT tipo, count(*) FILTER (WHERE abierto) AS abiertos, count(*) AS total
-       FROM monitoreo_evento
-       GROUP BY tipo`
-    ),
-  ]);
+  let desdeAt = instanteLima(desde, false);
+  let hastaAt = instanteLima(hasta, true);
+  let periodo = 'ultimos-60';
+  let lim = 60;
+  if (desdeAt || hastaAt) {
+    periodo = 'fechas';
+    lim = Math.min(Math.max(Number(limite) || 500, 1), 500);
+  } else if (busca) {
+    periodo = '7-dias';
+    desdeAt = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    lim = Math.min(Math.max(Number(limite) || 500, 1), 500);
+  }
+  const lista = await query(
+    `SELECT id, row_key, imei, codigo, nombre, tipo, desde, hasta, abierto,
+            set_point, set_anterior, margen_bajo, margen_alto, detalle
+     FROM monitoreo_evento
+     WHERE ($1::text IS NULL OR tipo = $1)
+       AND (
+         $2::text IS NULL
+         OR nombre ILIKE $2
+         OR imei ILIKE $2
+         OR row_key ILIKE $2
+         OR codigo ILIKE $2
+       )
+       AND ($3::timestamptz IS NULL OR hasta >= $3)
+       AND ($4::timestamptz IS NULL OR desde <= $4)
+     ORDER BY hasta DESC
+     LIMIT $5`,
+    [tipoOk, busca, desdeAt, hastaAt, lim]
+  );
   return {
     eventos: lista.rows.map(filaApi),
-    conteos: conteos.rows.map((row) => ({
-      tipo: row.tipo,
-      abiertos: Number(row.abiertos),
-      total: Number(row.total),
-    })),
+    periodo,
+    limite: lim,
   };
 }
 

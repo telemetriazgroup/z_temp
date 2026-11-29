@@ -197,6 +197,7 @@ function linkSummary(link) {
     latencyMs: link.latencyMs ?? null,
     error: link.error ?? null,
     deviceCount: link.dispositivos?.length ?? 0,
+    resumen: link.resumen ?? null,
   };
 }
 

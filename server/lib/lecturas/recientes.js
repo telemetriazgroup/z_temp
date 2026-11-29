@@ -65,9 +65,13 @@ function filaDeHistorial(codigo, imei, row) {
 async function insertar(filas, { reemplazar = false } = {}) {
   if (!filas.length) return 0;
   await ensureLecturasSchema();
+  // El histórico reemplaza la fila. La flota solo la completa si el dato nuevo
+  // trae más campos (view=full) y no pisa un documento ya completo con uno corto.
   const conflicto = reemplazar
     ? `ON CONFLICT (row_key, lectura_at) DO UPDATE SET payload = EXCLUDED.payload`
-    : `ON CONFLICT (row_key, lectura_at) DO NOTHING`;
+    : `ON CONFLICT (row_key, lectura_at) DO UPDATE SET payload = EXCLUDED.payload
+       WHERE (SELECT count(*) FROM jsonb_object_keys(EXCLUDED.payload))
+           > (SELECT count(*) FROM jsonb_object_keys(lectura_reciente.payload))`;
   const r = await query(
     `INSERT INTO lectura_reciente (row_key, imei, codigo, lectura_at, payload)
      SELECT row_key, imei, codigo, lectura_at, payload

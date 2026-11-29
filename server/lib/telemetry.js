@@ -3,11 +3,23 @@ const STARCOOL_BASE = process.env.STARCOOL_API_BASE ?? 'http://161.132.206.104:9
 /** Misma API StarCool documentada en api_star.md (host :9051). */
 const STARCOOL2_BASE = process.env.STARCOOL2_API_BASE ?? TUNEL_BASE;
 
+/**
+ * Flota de :9051 se pide con view=full: ultimo_dato debe traer el documento
+ * oficial (voltaje, fases, humedad, ambiente), no el subset corto.
+ * Otro puerto, como StarCool legado en :9112, no usa ese contrato.
+ */
+export function urlDeFlota(base, path) {
+  const root = String(base || '').replace(/\/$/, '');
+  const url = new URL(`${root}/${String(path).replace(/^\//, '')}`);
+  if (url.port === '9051') url.searchParams.set('view', 'full');
+  return url.toString();
+}
+
 const SOURCES = [
-  { url: `${TUNEL_BASE}/Tunel/ultimo_estado_dispositivos/`, codigo: 'TUNEL' },
-  { url: `${STARCOOL_BASE}/Starcool/ultimo_estado_dispositivos/`, codigo: 'STARCOOL' },
-  { url: `${STARCOOL2_BASE}/Starcool/dispositivos/`, codigo: 'STARCOOL2' },
-  { url: `${TUNEL_BASE}/TermoKing/ultimo_estado_dispositivos/`, codigo: 'TERMOKING' },
+  { url: urlDeFlota(TUNEL_BASE, '/Tunel/ultimo_estado_dispositivos/'), codigo: 'TUNEL' },
+  { url: urlDeFlota(STARCOOL_BASE, '/Starcool/ultimo_estado_dispositivos/'), codigo: 'STARCOOL' },
+  { url: urlDeFlota(STARCOOL2_BASE, '/Starcool/dispositivos/'), codigo: 'STARCOOL2' },
+  { url: urlDeFlota(TUNEL_BASE, '/TermoKing/ultimo_estado_dispositivos/'), codigo: 'TERMOKING' },
 ];
 
 const STARCOOL_CODIGOS = new Set(['STARCOOL', 'STARCOOL2']);
@@ -122,6 +134,25 @@ export function resumenSenalesStarcool(dispositivos) {
   };
 }
 
+function numeroDe(resumen, key) {
+  const n = Number(resumen?.[key]);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Conteos que publica el general: online, wait y offline. */
+export function resumenFlota(resumen) {
+  if (!resumen || typeof resumen !== 'object') return null;
+  return {
+    total: numeroDe(resumen, 'total_dispositivos'),
+    online: numeroDe(resumen, 'online'),
+    wait: numeroDe(resumen, 'wait'),
+    offline: numeroDe(resumen, 'offline'),
+    enDefrost: numeroDe(resumen, 'en_defrost'),
+    powerOn: numeroDe(resumen, 'power_on'),
+    powerOff: numeroDe(resumen, 'power_off'),
+  };
+}
+
 async function fetchSource(source, { timeoutMs = 50_000 } = {}) {
   const started = Date.now();
   const ctrl = new AbortController();
@@ -144,6 +175,7 @@ async function fetchSource(source, { timeoutMs = 50_000 } = {}) {
       latencyMs: Date.now() - started,
       error: null,
       dispositivos,
+      resumen: resumenFlota(json.data.resumen),
     };
   } catch (e) {
     const aborted = e?.name === 'AbortError';

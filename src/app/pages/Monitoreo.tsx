@@ -42,6 +42,38 @@ interface EventoFlota {
 }
 
 const COBERTURA_MIN = 120;
+const PAGE_SIZE = 30;
+
+function Paginador({
+  pagina,
+  total,
+  onChange,
+}: {
+  pagina: number;
+  total: number;
+  onChange: (n: number) => void;
+}) {
+  const paginas = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const segura = Math.min(Math.max(pagina, 1), paginas);
+  const desde = total === 0 ? 0 : (segura - 1) * PAGE_SIZE + 1;
+  const hasta = Math.min(segura * PAGE_SIZE, total);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+      <span className="text-muted-foreground">
+        Mostrando {desde}–{hasta} de {total}
+      </span>
+      <div className="flex items-center gap-2">
+        <Button type="button" variant="outline" size="sm" disabled={segura <= 1} onClick={() => onChange(segura - 1)}>
+          Anterior
+        </Button>
+        <span className="tabular-nums">{segura} / {paginas}</span>
+        <Button type="button" variant="outline" size="sm" disabled={segura >= paginas} onClick={() => onChange(segura + 1)}>
+          Siguiente
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 const FILTROS_EVENTO: { id: FiltroEvento; label: string }[] = [
   { id: 'todos', label: 'Todos' },
@@ -121,9 +153,15 @@ export default function Monitoreo() {
   const [filtro, setFiltro] = useState<FiltroVivo>('all');
   const [configs, setConfigs] = useState<Record<string, DeviceAlertConfig>>({});
   const [eventos, setEventos] = useState<EventoFlota[]>([]);
+  const [periodoEventos, setPeriodoEventos] = useState<'ultimos-60' | '7-dias' | 'fechas'>('ultimos-60');
   const [filtroEvento, setFiltroEvento] = useState<FiltroEvento>('todos');
   const [buscaEvento, setBuscaEvento] = useState('');
+  const [desdeFecha, setDesdeFecha] = useState('');
+  const [hastaFecha, setHastaFecha] = useState('');
+  const [fechasAplicadas, setFechasAplicadas] = useState<{ desde: string; hasta: string } | null>(null);
   const [eventosError, setEventosError] = useState<string | null>(null);
+  const [paginaEquipos, setPaginaEquipos] = useState(1);
+  const [paginaEventos, setPaginaEventos] = useState(1);
 
   useEffect(() => {
     void ensureFleet();
@@ -142,11 +180,18 @@ export default function Monitoreo() {
     const params = new URLSearchParams();
     if (tipo) params.set('tipo', tipo);
     if (q) params.set('q', q);
+    if (fechasAplicadas?.desde) params.set('desde', fechasAplicadas.desde);
+    if (fechasAplicadas?.hasta) params.set('hasta', fechasAplicadas.hasta);
+    params.set('limite', fechasAplicadas || q ? '500' : '60');
     const timer = window.setTimeout(() => {
       void fetch(`/reefer/api/correo/dashboard/monitoreo/eventos?${params}`, { headers: sessionHeaders() })
         .then(async (res) => {
           const text = await res.text();
-          let body: { ok?: boolean; error?: string; data?: { eventos?: EventoFlota[] } } = {};
+          let body: {
+            ok?: boolean;
+            error?: string;
+            data?: { eventos?: EventoFlota[]; periodo?: 'ultimos-60' | '7-dias' | 'fechas' };
+          } = {};
           try {
             body = text ? JSON.parse(text) : {};
           } catch {
@@ -154,6 +199,8 @@ export default function Monitoreo() {
           }
           if (!res.ok || body.ok === false) throw new Error(body.error || `Error ${res.status}`);
           setEventos(body.data?.eventos ?? []);
+          setPeriodoEventos(body.data?.periodo === '7-dias' || body.data?.periodo === 'fechas' ? body.data.periodo : 'ultimos-60');
+          setPaginaEventos(1);
           setEventosError(null);
         })
         .catch((e: unknown) => {
@@ -161,7 +208,11 @@ export default function Monitoreo() {
         });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [esSuper, filtroEvento, buscaEvento]);
+  }, [esSuper, filtroEvento, buscaEvento, fechasAplicadas]);
+
+  useEffect(() => {
+    setPaginaEquipos(1);
+  }, [busca, filtro]);
 
   const nombres = useMemo(() => readDeviceLocalNames(), [data]);
   const equipos = data?.data.dispositivos ?? [];
@@ -185,6 +236,26 @@ export default function Monitoreo() {
         return texto.includes(q);
       });
   }, [equipos, busca, filtro, configs, nombres, user]);
+
+  const paginasEquipos = Math.max(1, Math.ceil(filas.length / PAGE_SIZE));
+  const paginaEquiposSegura = Math.min(paginaEquipos, paginasEquipos);
+  const filasPagina = filas.slice((paginaEquiposSegura - 1) * PAGE_SIZE, paginaEquiposSegura * PAGE_SIZE);
+  const paginasEventos = Math.max(1, Math.ceil(eventos.length / PAGE_SIZE));
+  const paginaEventosSegura = Math.min(paginaEventos, paginasEventos);
+  const eventosPagina = eventos.slice((paginaEventosSegura - 1) * PAGE_SIZE, paginaEventosSegura * PAGE_SIZE);
+
+  function aplicarFechas() {
+    if (desdeFecha && hastaFecha && desdeFecha > hastaFecha) {
+      setEventosError('La fecha inicial tiene que ser anterior a la final.');
+      return;
+    }
+    if (!desdeFecha && !hastaFecha) {
+      setFechasAplicadas(null);
+      return;
+    }
+    setEventosError(null);
+    setFechasAplicadas({ desde: desdeFecha, hasta: hastaFecha });
+  }
 
   const totales = useMemo(() => {
     let off = 0;
@@ -275,6 +346,7 @@ export default function Monitoreo() {
       {loading && <p className="text-sm text-muted-foreground">Cargando flota…</p>}
       {error && <p className="text-sm text-red-600">{error}</p>}
 
+      <Paginador pagina={paginaEquiposSegura} total={filas.length} onChange={setPaginaEquipos} />
       <div className="border rounded-lg overflow-auto">
         <Table>
           <TableHeader>
@@ -290,7 +362,7 @@ export default function Monitoreo() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {filas.map(({ d, nombre, estado, cobertura }) => (
+            {filasPagina.map(({ d, nombre, estado, cobertura }) => (
               <TableRow key={filaKey(d)} className="cursor-pointer" onClick={() => abrirEquipo(d)}>
                 <TableCell>
                   <div className="font-medium">{nombre}</div>
@@ -329,17 +401,44 @@ export default function Monitoreo() {
               Eventos detectados
             </h2>
             <p className="text-sm text-muted-foreground">
-              Se anotan desde ahora, en cada sincronización. Un cambio de set se confirma con dos lecturas seguidas.
-              Abrir un evento lleva a la gráfica de ese tramo.
+              {periodoEventos === 'fechas'
+                ? 'Eventos del rango de fechas indicado.'
+                : periodoEventos === '7-dias'
+                  ? 'Al buscar un equipo se cargan sus eventos de los últimos 7 días.'
+                  : 'Se cargan solo los últimos 60 eventos. Para ver más atrás, busque por fecha.'}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-end gap-2">
             <Input
               className="w-64"
-              placeholder="Filtrar por nombre"
+              placeholder="Buscar equipo"
               value={buscaEvento}
               onChange={(e) => setBuscaEvento(e.target.value)}
             />
+            <label className="text-xs text-muted-foreground">
+              Desde
+              <Input type="date" value={desdeFecha} onChange={(e) => setDesdeFecha(e.target.value)} />
+            </label>
+            <label className="text-xs text-muted-foreground">
+              Hasta
+              <Input type="date" value={hastaFecha} onChange={(e) => setHastaFecha(e.target.value)} />
+            </label>
+            <Button type="button" variant="outline" onClick={aplicarFechas}>
+              Buscar por fecha
+            </Button>
+            {fechasAplicadas && (
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setFechasAplicadas(null);
+                  setDesdeFecha('');
+                  setHastaFecha('');
+                }}
+              >
+                Quitar fechas
+              </Button>
+            )}
             {FILTROS_EVENTO.map((op) => (
               <Button
                 key={op.id}
@@ -358,6 +457,8 @@ export default function Monitoreo() {
             </p>
           )}
           {eventos.length > 0 && (
+            <>
+            <Paginador pagina={paginaEventosSegura} total={eventos.length} onChange={setPaginaEventos} />
             <div className="border rounded-lg overflow-auto">
               <Table>
                 <TableHeader>
@@ -370,7 +471,7 @@ export default function Monitoreo() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {eventos.map((ev) => (
+                  {eventosPagina.map((ev) => (
                     <TableRow
                       key={ev.id}
                       className={`cursor-pointer ${tonoEvento(ev.tipo)}`}
@@ -396,6 +497,7 @@ export default function Monitoreo() {
                 </TableBody>
               </Table>
             </div>
+            </>
           )}
         </section>
       )}

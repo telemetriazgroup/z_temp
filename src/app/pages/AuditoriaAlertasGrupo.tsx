@@ -42,12 +42,19 @@ function headers(): HeadersInit {
 }
 
 const FILTROS = [
+  { id: 'con-evento', label: 'Con evento' },
   { id: 'todos', label: 'Todos' },
   { id: 'Sin novedad', label: 'Sin novedad' },
   { id: 'Cobertura inestable', label: 'Cobertura inestable' },
   { id: 'Apagado', label: 'Apagado' },
   { id: 'Fuera de rango', label: 'Fuera de rango' },
 ] as const;
+
+type FiltroAlerta = (typeof FILTROS)[number]['id'];
+
+function tieneEvento(titulo: string): boolean {
+  return titulo !== 'Sin novedad';
+}
 
 function tonoDe(titulo: string): string {
   if (titulo === 'Sin novedad') return 'bg-emerald-50 text-emerald-800';
@@ -73,6 +80,8 @@ export function AuditoriaAlertasGrupo() {
   const [error, setError] = useState<string | null>(null);
   const [cargando, setCargando] = useState(true);
   const [enviando, setEnviando] = useState('');
+  const [filtro, setFiltro] = useState<FiltroAlerta>('con-evento');
+  const [busca, setBusca] = useState('');
 
   async function cargar() {
     setCargando(true);
@@ -115,6 +124,16 @@ export function AuditoriaAlertasGrupo() {
   }
 
   const filas = data?.filas || [];
+  const conEvento = filas.filter((fila) => tieneEvento(fila.titulo)).length;
+  const visibles = useMemo(() => {
+    const q = busca.trim().toLowerCase();
+    return filas.filter((fila) => {
+      if (filtro === 'con-evento' && !tieneEvento(fila.titulo)) return false;
+      if (filtro !== 'todos' && filtro !== 'con-evento' && fila.titulo !== filtro) return false;
+      if (!q) return true;
+      return `${fila.nombre} ${fila.imei} ${fila.codigo} ${fila.grupo}`.toLowerCase().includes(q);
+    });
+  }, [filas, filtro, busca]);
 
   return (
     <section className="space-y-3 rounded-lg border p-4">
@@ -133,12 +152,36 @@ export function AuditoriaAlertasGrupo() {
           ? `El aviso interno de cobertura inestable va al ${data.telefonoDesarrollo}.`
           : 'Todavía no hay un número interno. Defínalo en Configuración para que el equipo de desarrollo reciba la cobertura inestable.'}
       </p>
+      {filas.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            className="w-64"
+            placeholder="Buscar equipo"
+            value={busca}
+            onChange={(e) => setBusca(e.target.value)}
+          />
+          {FILTROS.map((op) => (
+            <Button
+              key={op.id}
+              type="button"
+              variant={filtro === op.id ? 'default' : 'outline'}
+              onClick={() => setFiltro(op.id)}
+            >
+              {op.label}
+              {op.id === 'con-evento' ? ` (${conEvento})` : ''}
+            </Button>
+          ))}
+        </div>
+      )}
       {error && <p className="text-sm text-red-600">{error}</p>}
       {cargando && <p className="text-sm text-muted-foreground">Cargando…</p>}
       {!cargando && filas.length === 0 && (
         <p className="text-sm text-muted-foreground">Ningún grupo activo tiene equipos con alerta automática.</p>
       )}
-      {filas.length > 0 && (
+      {!cargando && filas.length > 0 && visibles.length === 0 && (
+        <p className="text-sm text-muted-foreground">Ningún equipo coincide con ese filtro.</p>
+      )}
+      {visibles.length > 0 && (
         <div className="overflow-auto">
           <table className="w-full text-left text-sm">
             <thead>
@@ -152,8 +195,8 @@ export function AuditoriaAlertasGrupo() {
               </tr>
             </thead>
             <tbody>
-              {filas.map((fila) => (
-                <tr key={`${fila.jid}:${fila.rowKey}`} className="border-b align-top">
+              {visibles.map((fila) => (
+                <tr key={`${fila.jid}:${fila.rowKey}`} className={`border-b align-top ${tonoDe(fila.titulo)}`}>
                   <td className="py-2 pr-3">{fila.grupo}</td>
                   <td className="py-2 pr-3">
                     <div>{fila.nombre}</div>
