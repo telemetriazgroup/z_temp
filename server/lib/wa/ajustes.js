@@ -5,6 +5,9 @@ const FILE = 'waAjustes.json';
 const MIN_SEG = 1;
 const MAX_SEG = 10;
 const DEF_SEG = 2;
+const MIN_CHARLA = 1;
+const MAX_CHARLA = 30;
+const DEF_CHARLA = 3;
 
 function acotar(valor) {
   const n = Number(valor);
@@ -17,7 +20,19 @@ export function leerAjustesWa() {
   const pedido = raw?.gapChatSeg;
   const gapChatSeg = pedido == null || pedido === '' ? DEF_SEG : acotar(pedido);
   const telefonoDesarrollo = normalizarTelefono(raw?.telefonoDesarrollo || '');
-  return { gapChatSeg, minSeg: MIN_SEG, maxSeg: MAX_SEG, telefonoDesarrollo };
+  const charlaPedida = Number(raw?.charlaMin);
+  const charlaMin = Number.isFinite(charlaPedida)
+    ? Math.min(MAX_CHARLA, Math.max(MIN_CHARLA, Math.round(charlaPedida)))
+    : DEF_CHARLA;
+  return {
+    gapChatSeg,
+    minSeg: MIN_SEG,
+    maxSeg: MAX_SEG,
+    telefonoDesarrollo,
+    charlaMin,
+    charlaMinMin: MIN_CHARLA,
+    charlaMinMax: MAX_CHARLA,
+  };
 }
 
 export function guardarGapChatSeg(seg) {
@@ -42,6 +57,20 @@ export function guardarTelefonoDesarrollo(valor) {
   return leerAjustesWa();
 }
 
+export function guardarCharlaMin(minutos) {
+  const n = Number(minutos);
+  if (!Number.isFinite(n) || n < MIN_CHARLA || n > MAX_CHARLA) {
+    throw new Error(`La consulta queda abierta entre ${MIN_CHARLA} y ${MAX_CHARLA} minutos`);
+  }
+  const actual = readJson(FILE, {});
+  writeJson(FILE, { ...actual, charlaMin: Math.round(n) });
+  return leerAjustesWa();
+}
+
 export function gapChatMs() {
   return leerAjustesWa().gapChatSeg * 1000;
+}
+
+export function charlaMs() {
+  return leerAjustesWa().charlaMin * 60 * 1000;
 }

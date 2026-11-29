@@ -135,7 +135,7 @@ function altoBurbuja(ctx: CanvasRenderingContext2D, textos: string[], ancho: num
   return 16 + lineas.length * 20 + 8;
 }
 
-export function imagenGuiaAsistente(numero: string): Promise<Blob> {
+export function imagenGuiaAsistente(numero: string, minutosConsulta = 3): Promise<Blob> {
   const visible = formatoTelefono(numero) || numero.trim();
   const mencion = '@asistente_desarrollo';
   const ancho = 1080;
@@ -165,7 +165,7 @@ export function imagenGuiaAsistente(numero: string): Promise<Blob> {
   ];
   const p5: Trozo[] = [
     { t: 'Si no escribes en' },
-    { t: '5 minutos,', bold: true },
+    { t: `${minutosConsulta} minutos,`, bold: true },
     { t: 'la conversación se cierra sola. Para preguntar de nuevo,' },
     { t: 'vuelve a etiquetar al asistente.', bold: true },
   ];
@@ -314,7 +314,7 @@ export function imagenGuiaAsistente(numero: string): Promise<Blob> {
   tarjeta(margen + col + gap, y, col, fila45);
   tituloPaso(ctx, 4, 'Si no lo encuentra', margen + 16, y + 16);
   dibujarRico(ctx, p4, margen + 16, y + 60, col - 36, 16, '#0f2744', 22);
-  tituloPaso(ctx, 5, 'Tienes 5 minutos', x2 + 16, y + 16);
+  tituloPaso(ctx, 5, `Tienes ${minutosConsulta} minutos`, x2 + 16, y + 16);
   dibujarRico(ctx, p5, x2 + 16, y + 60, col - 36, 16, '#0f2744', 22);
   y += fila45 + 16;
 

@@ -479,9 +479,9 @@ export function armarTablaAlerta(filas, codigo, nombre) {
   const columnas = columnasDeTabla(codigo);
   const desde = fechaCorta(elegidos[elegidos.length - 1].at);
   const hasta = fechaCorta(elegidos[0].at);
-  const subtitulo = `Del ${desde} al ${hasta} · una lectura cada 10 min`;
+  const subtitulo = `Del ${desde} al ${hasta}`;
   const svg = svgTablaDatos(elegidos, columnas, `Datos del equipo · ${nombre}`, subtitulo);
-  const texto = `Datos del equipo *${nombre}*.\nDel ${desde} al ${hasta}. Una lectura cada 10 minutos.`;
+  const texto = `Datos del equipo *${nombre}*.`;
   return { svg, texto, columnas, desde, hasta, filas: elegidos };
 }
 
@@ -555,14 +555,30 @@ function pathDe(puntos, key, x, y) {
   return d.trim();
 }
 
-function svgGrafica(puntos, titulo, tramos = [], sombra) {
+function pathBanda(puntos, margen, x, y) {
+  let d = '';
+  let abierto = false;
+  for (const p of puntos) {
+    if (p.set == null || !Number.isFinite(p.t)) {
+      abierto = false;
+      continue;
+    }
+    d += `${abierto ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.set + margen).toFixed(1)} `;
+    abierto = true;
+  }
+  return d.trim();
+}
+
+function svgGrafica(puntos, titulo, tramos = [], sombra, banda = null) {
   const W = 820;
   const H = 500;
   const L = 52;
   const R = 16;
   const T = 56;
   const B = 62;
-  const vals = puntos.flatMap((p) => [p.set, p.sup, p.ret, p.eva].filter((v) => v != null));
+  const bajo = banda ? puntos.map((p) => (p.set == null ? null : p.set - banda.bajo)) : [];
+  const alto = banda ? puntos.map((p) => (p.set == null ? null : p.set + banda.alto)) : [];
+  const vals = puntos.flatMap((p, i) => [p.set, p.sup, p.ret, p.eva, bajo[i], alto[i]].filter((v) => v != null));
   if (!vals.length) return null;
   let minY = Math.min(...vals);
   let maxY = Math.max(...vals);
@@ -595,6 +611,15 @@ function svgGrafica(puntos, titulo, tramos = [], sombra) {
   const marcas = marcasEjeFechas(minT, maxT, 16);
   const lineasHora = svgLineasHoras(marcas, x, T, H - B);
   const sombras = svgSombra(tramos, x, T, H - T - B, sombra);
+  const lineaBajo = banda ? pathBanda(puntos, -Number(banda.bajo), x, y) : '';
+  const lineaAlto = banda ? pathBanda(puntos, Number(banda.alto), x, y) : '';
+  const bandas = [lineaBajo, lineaAlto]
+    .filter(Boolean)
+    .map(
+      (d) =>
+        `<path d="${d}" fill="none" stroke="#64748b" stroke-width="1.4" stroke-dasharray="7 5"/>`
+    )
+    .join('');
   const ejes = svgEtiquetasEje(marcas, x, H - B, escapeXml);
   const paths = series
     .map(([key, color, , ancho]) => {
@@ -624,6 +649,7 @@ function svgGrafica(puntos, titulo, tramos = [], sombra) {
   ${grid.join('')}
   ${lineasHora}
   ${sombras}
+  ${bandas}
   <line x1="${L}" y1="${T}" x2="${L}" y2="${H - B}" stroke="#999"/>
   <line x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}" stroke="#999"/>
   ${paths}
@@ -709,7 +735,7 @@ export async function graficaHoras(e, horas, opts = {}) {
     .filter((p) => !Number.isNaN(p.t))
     .sort((a, b) => a.t - b.t);
   const esDoceHoras = Number(horas) >= 12;
-  const tramos = tramosCondicion(
+  let tramos = tramosCondicion(
     conTiempo.map((p) => ({
       t: p.t,
       apagado: p.power === 0,
@@ -718,11 +744,24 @@ export async function graficaHoras(e, horas, opts = {}) {
     conTiempo[conTiempo.length - 1].t,
     esDoceHoras ? 90 * 60 * 1000 : 0
   );
+  if (opts.episodio?.desde) {
+    const inicio = new Date(opts.episodio.desde).getTime();
+    const t0 = conTiempo[0].t;
+    const t1 = conTiempo[conTiempo.length - 1].t;
+    if (Number.isFinite(inicio) && t1 - Math.max(inicio, t0) > 90 * 60 * 1000) {
+      const desde = Math.max(inicio, t0);
+      const tipo = opts.episodio.tipo === 'apagado' ? 'apagado' : 'fuera';
+      tramos = tramos.filter((t) => t.hasta <= desde || t.desde >= t1);
+      tramos.push({ tipo, desde, hasta: t1 });
+    }
+  }
+  const bandaCfg = bandaNormal(e, null);
   const svg = svgGrafica(
     adelgazar(conTiempo),
     opts.titulo || `${etiqueta(e)} · ${horas} h`,
     tramos,
-    esDoceHoras ? { suave: true, opacidad: 0.4 } : undefined
+    esDoceHoras ? { suave: true, opacidad: 0.4 } : undefined,
+    { bajo: Number(bandaCfg?.min ?? 4), alto: Number(bandaCfg?.max ?? 4) }
   );
   if (!svg) {
     return { texto: `*${etiqueta(e)}*\nLas muestras no traen temperaturas.\n\n${PIE_MENU}` };

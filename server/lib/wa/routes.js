@@ -23,7 +23,7 @@ import { enviarMensajePrueba, estadoWa, listarGruposEnSesion, reiniciarWaClient,
 import { catalogoParaUi, guardarGrupoAlerta, historialDeGrupo, listarGruposGuardados, mezclarGrupos, auditarAlertasGrupo, enviarAlertaGrupoManual } from './gruposAlerta.js';
 import { guardarNumeroPropio, sincronizarNumeroUsuario } from './cuenta.js';
 import { normalizarTelefono } from './telefono.js';
-import { leerAjustesWa, guardarGapChatSeg, guardarTelefonoDesarrollo } from './ajustes.js';
+import { leerAjustesWa, guardarGapChatSeg, guardarTelefonoDesarrollo, guardarCharlaMin } from './ajustes.js';
 import { TIEMPOS_WA } from './tiempos.js';
 import { colaPendiente } from './outbox.js';
 import { esCuentaFlotaCompleta, guardarControl, leerControlDe } from './controlFlota.js';
@@ -317,6 +317,7 @@ export function createWaRouter({ actorOf }) {
         gapChatMinSeg: leerAjustesWa().minSeg,
         gapChatMaxSeg: leerAjustesWa().maxSeg,
         telefonoDesarrollo: leerAjustesWa().telefonoDesarrollo,
+        charlaMin: leerAjustesWa().charlaMin,
         activoMin: TIEMPOS_WA.activoMs / 60000,
         avisoNoActivoSeg: TIEMPOS_WA.avisoNoActivoMs / 1000,
         respuestasRequeridas: TIEMPOS_WA.respuestasRequeridas,
@@ -328,6 +329,10 @@ export function createWaRouter({ actorOf }) {
     try {
       if (req.body?.telefonoDesarrollo != null) {
         const data = guardarTelefonoDesarrollo(req.body.telefonoDesarrollo);
+        return res.json({ ok: true, data });
+      }
+      if (req.body?.charlaMin != null) {
+        const data = guardarCharlaMin(req.body.charlaMin);
         return res.json({ ok: true, data });
       }
       const data = guardarGapChatSeg(req.body?.gapChatSeg);

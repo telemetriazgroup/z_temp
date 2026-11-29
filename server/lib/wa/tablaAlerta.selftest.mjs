@@ -74,10 +74,10 @@ for (const key of [
 
 const tabla = armarTablaAlerta(finos, 'TUNEL', 'ZGRU6711030 4G DONOFRIO PVE ICA');
 assert.equal(tabla.filas.length, 20);
-assert.match(tabla.texto, /Datos del equipo/);
-assert.match(tabla.texto, /2026-11-28/);
-assert.equal(tabla.texto.includes('últimas 5 horas'), false);
-assert.equal(tabla.texto.includes('Cubre como máximo'), false);
+assert.match(tabla.texto, /^Datos del equipo \*ZGRU6711030 4G DONOFRIO PVE ICA\*\.$/);
+assert.equal(tabla.texto.includes('2026-11-28'), false);
+assert.equal(tabla.texto.includes('10 minutos'), false);
+assert.match(tabla.svg, /Del 2026-11-28/);
 assert.match(tabla.svg, /Suministro/);
 assert.match(tabla.svg, /Set temp/);
 assert.match(tabla.svg, /Compresor/);

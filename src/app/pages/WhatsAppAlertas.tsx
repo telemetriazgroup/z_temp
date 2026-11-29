@@ -113,6 +113,8 @@ export default function WhatsAppAlertas() {
   const [hasta, setHasta] = useState('');
   const [espera, setEspera] = useState('2');
   const esperaTocada = useRef(false);
+  const [charlaMin, setCharlaMin] = useState('3');
+  const charlaTocada = useRef(false);
   const [telefonoDesarrollo, setTelefonoDesarrollo] = useState('');
   const telefonoTocado = useRef(false);
   const [grupos, setGrupos] = useState<GrupoWa[]>([]);
@@ -127,10 +129,13 @@ export default function WhatsAppAlertas() {
   const numeroTocado = useRef(false);
 
   const cargarEstado = useCallback(async () => {
-    const estado = await api<{ data: Sesion; tiempos?: { gapChatSeg?: number; telefonoDesarrollo?: string } }>('/estado');
+    const estado = await api<{ data: Sesion; tiempos?: { gapChatSeg?: number; telefonoDesarrollo?: string; charlaMin?: number } }>('/estado');
     setSesion(estado.data);
     if (!esperaTocada.current && estado.tiempos?.gapChatSeg != null) {
       setEspera(String(estado.tiempos.gapChatSeg));
+    }
+    if (!charlaTocada.current && estado.tiempos?.charlaMin != null) {
+      setCharlaMin(String(estado.tiempos.charlaMin));
     }
     if (!telefonoTocado.current && estado.tiempos?.telefonoDesarrollo != null) {
       setTelefonoDesarrollo(estado.tiempos.telefonoDesarrollo);
@@ -191,7 +196,7 @@ export default function WhatsAppAlertas() {
       toast.error('Agregue el número del asistente');
       return;
     }
-    const blob = await imagenGuiaAsistente(digitos);
+    const blob = await imagenGuiaAsistente(digitos, Number(charlaMin) || 3);
     const url = URL.createObjectURL(blob);
     const enlace = document.createElement('a');
     enlace.href = url;
@@ -281,6 +286,22 @@ export default function WhatsAppAlertas() {
       await api('/ajustes', { method: 'PUT', body: JSON.stringify({ gapChatSeg: n }) });
       esperaTocada.current = false;
       toast.success(`El asistente espera ${n} s entre respuestas del mismo número`);
+      await cargarEstado();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'No se pudo guardar');
+    }
+  }
+
+  async function guardarCharla() {
+    const n = Number(charlaMin);
+    if (!Number.isInteger(n) || n < 1 || n > 30) {
+      toast.error('La consulta queda abierta entre 1 y 30 minutos');
+      return;
+    }
+    try {
+      await api('/ajustes', { method: 'PUT', body: JSON.stringify({ charlaMin: n }) });
+      charlaTocada.current = false;
+      toast.success(`La consulta sigue abierta ${n} minutos`);
       await cargarEstado();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'No se pudo guardar');
@@ -425,6 +446,32 @@ export default function WhatsAppAlertas() {
           </section>
 
           <section className="rounded-lg border p-4 space-y-2">
+            <h2 className="font-semibold">Consulta después de etiquetar</h2>
+            <p className="text-sm text-muted-foreground">
+              Minutos que la conversación sigue abierta después de etiquetar al asistente. Si no escribe en ese
+              tiempo, tiene que etiquetarlo de nuevo. Mínimo 1, máximo 30.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                type="number"
+                min={1}
+                max={30}
+                step={1}
+                className="w-24"
+                value={charlaMin}
+                onChange={(e) => {
+                  charlaTocada.current = true;
+                  setCharlaMin(e.target.value);
+                }}
+              />
+              <span className="text-sm text-muted-foreground">minutos</span>
+              <Button variant="outline" onClick={() => void guardarCharla()}>
+                Guardar
+              </Button>
+            </div>
+          </section>
+
+          <section className="rounded-lg border p-4 space-y-2">
             <h2 className="font-semibold">Aviso interno de cobertura</h2>
             <p className="text-sm text-muted-foreground">
               Número de un integrante del equipo de desarrollo. Cuando un equipo no tiene información actualizada,
@@ -459,7 +506,7 @@ export default function WhatsAppAlertas() {
                   y sus respuestas quedan en el historial; no hace falta volver a leerlo. Las alertas de
                   WhatsApp a cada número van de 5:00 a 22:00. El correo no usa ese horario. Si alguien etiqueta al asistente, la búsqueda es solo entre los
                   equipos agregados a ese grupo. Si etiqueta y no escribe un nombre, el asistente no contesta.
-                  A los 5 minutos sin consulta tiene que etiquetar de nuevo.
+                  Si pasa el tiempo configurado sin consulta, tiene que etiquetar de nuevo.
                 </p>
               </div>
               <Button variant="outline" onClick={() => leerGrupos()}>
