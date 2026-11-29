@@ -165,6 +165,25 @@ async function fetchSource(source, { timeoutMs = 50_000 } = {}) {
  * no descarta lo que los demás ya respondieron.
  * No escribe en base; eso lo hace la sincronización programada.
  */
+/** Un origen por minuto; los cuatro quedan al día cada 4 minutos. */
+export const MS_ENTRE_ORIGENES = 60_000;
+
+export function telemetrySourceCount() {
+  return SOURCES.length;
+}
+
+export function telemetrySourceAt(index) {
+  const n = SOURCES.length;
+  const i = ((Number(index) % n) + n) % n;
+  return { index: i, codigo: SOURCES[i].codigo, total: n };
+}
+
+/** Consulta un solo origen. El ciclo automático los rota, no los llama juntos. */
+export async function fetchOneSource(index, { timeoutMs = 50_000 } = {}) {
+  const { index: i } = telemetrySourceAt(index);
+  return fetchSource(SOURCES[i], { timeoutMs });
+}
+
 export async function fetchSourcesDetailed({ timeoutMs = 50_000 } = {}) {
   const links = await Promise.all(SOURCES.map((source) => fetchSource(source, { timeoutMs })));
   const dispositivos = [];

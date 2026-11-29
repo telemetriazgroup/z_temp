@@ -312,7 +312,7 @@ function renderEmail(schedule, report) {
   const text = [
     `Reporte de comportamiento (distinto de las alertas de incidente).`,
     `Ventana: ${fmtLima(report.desde)} → ${fmtLima(report.hasta)} (GMT-5).`,
-    `Calculado con las muestras guardadas cada 5 minutos.`,
+    `Calculado con las muestras guardadas cada 4 minutos.`,
     ``,
     `Equipos: ${report.equipos}`,
     `Muestras: ${report.muestras}`,
@@ -335,7 +335,7 @@ function renderEmail(schedule, report) {
     .join('');
   const html = `<div style="font-family:sans-serif;font-size:14px">
     <p><strong>Reporte de comportamiento</strong> · últimas ${schedule.periodoHoras} h. No reemplaza las alertas de incidente.</p>
-    <p>${fmtLima(report.desde)} → ${fmtLima(report.hasta)} (GMT-5). Muestras acumuladas cada 5 minutos.</p>
+    <p>${fmtLima(report.desde)} → ${fmtLima(report.hasta)} (GMT-5). Muestras acumuladas cada 4 minutos.</p>
     <ul>
       <li>Equipos: ${report.equipos} · muestras: ${report.muestras}</li>
       <li>Online ${report.horasOnline} h · wait ${report.horasWait} h · offline ${report.horasOffline} h</li>

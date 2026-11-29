@@ -53,6 +53,8 @@ export default function Sincronizacion() {
 
   useEffect(() => {
     void load();
+    const id = window.setInterval(() => void load(), 60_000);
+    return () => window.clearInterval(id);
   }, [load]);
 
   const runNow = async () => {
@@ -71,7 +73,7 @@ export default function Sincronizacion() {
 
   if (!isSuper) return <Navigate to="/" replace />;
 
-  const minutes = Math.round((status?.intervalMs ?? 300000) / 60000);
+  const minutes = Math.round((status?.intervalMs ?? 240000) / 60000);
   const links = status?.state?.detail?.links?.length
     ? status.state.detail.links
     : status?.links ?? [];
@@ -83,9 +85,9 @@ export default function Sincronizacion() {
         <div>
           <h1 className="text-3xl font-bold">Sincronización</h1>
           <p className="text-muted-foreground mt-1 max-w-2xl">
-            El servidor consulta Túnel, StarCool y TermoKing cada {minutes} minutos y
-            guarda cada muestra. El dashboard y el listado arman la vista con esa copia,
-            sin esperar al enlace. El análisis de señal recorre esas muestras acumuladas.
+            Cada minuto se consulta un origen, en este orden: Túnel, StarCool,
+            StarCool 2 y TermoKing. Al minuto siguiente vuelve a empezar por Túnel.
+            Cada origen queda al día cada {minutes} minutos. El listado usa esa copia.
             Si un equipo deja de venir en la API, se conserva con su último dato.
           </p>
         </div>

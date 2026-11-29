@@ -3,7 +3,7 @@ import { ensureDashboardSchema } from '../db.js';
 import { getEnvios, getIncidentes } from '../alertEngine.js';
 import { getUserByUsername } from '../usersRepository.js';
 import { getDeviceNameByRowKey } from '../deviceNamesRepository.js';
-import { deviceRowKey } from '../telemetry.js';
+import { deviceRowKey, MS_ENTRE_ORIGENES, telemetrySourceCount } from '../telemetry.js';
 import { dispositivoPermitido, imeisDuplicadosEn } from '../asignacionEquipo.js';
 import {
   getPeriodAverages,
@@ -337,14 +337,29 @@ export function createDashboardRouter() {
         }),
         getLinkStatuses(),
       ]);
-      const intervalMs = Number(
-        process.env.DASHBOARD_SNAPSHOT_MS ??
-          Math.max(Number(process.env.CORREO_POLL_MS ?? 2 * 60 * 1000), 5 * 60 * 1000)
-      );
+      const intervalMs = MS_ENTRE_ORIGENES * telemetrySourceCount();
+      const origenMs = MS_ENTRE_ORIGENES;
       res.json({
         ok: true,
-        data: { state, counts, links, intervalMs },
+        data: { state, counts, links, intervalMs, origenMs },
       });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message });
+    }
+  });
+
+  router.get('/monitoreo/eventos', async (req, res) => {
+    try {
+      const user = resolveAccessUser(req);
+      if (!isSuper(req, user)) {
+        return res.status(403).json({ ok: false, error: 'Solo superusuario' });
+      }
+      const data = await listarEventosMonitoreo({
+        tipo: req.query.tipo,
+        q: req.query.q,
+        limite: req.query.limite,
+      });
+      res.json({ ok: true, data });
     } catch (e) {
       res.status(500).json({ ok: false, error: e.message });
     }
@@ -364,7 +379,7 @@ export function createDashboardRouter() {
       const visibles = filterDispositivosForUser(dispositivos, user);
       if (!telemetryError && visibles.length === 0) {
         telemetryError =
-          'La flota todavía no está en base. El sistema la sincroniza solo, cada 5 minutos.';
+          'La flota todavía no está en base. El sistema consulta un origen por minuto.';
       }
       const sync = await getSyncState().catch(() => null);
       res.json({
@@ -469,7 +484,7 @@ export function createDashboardRouter() {
         sync = await getSyncState();
         if (dispositivos.length === 0) {
           telemetryError =
-            'La flota todavía no está en base. El sistema la sincroniza solo, cada 5 minutos.';
+            'La flota todavía no está en base. El sistema consulta un origen por minuto.';
           if (sync == null) {
             void captureDashboardSnapshotSafe({ trigger: 'boot' });
           }

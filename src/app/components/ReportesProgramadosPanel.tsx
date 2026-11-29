@@ -116,7 +116,7 @@ export function ReportesProgramadosPanel() {
           <CardTitle>Reporte de comportamiento</CardTitle>
           <CardDescription>
             Aparte de las alertas por fuera de rango, fuera de línea o apagado. Se arma
-            con las muestras que el sistema guarda cada 5 minutos. La hora de envío
+            con las muestras que el sistema guarda cada 4 minutos. La hora de envío
             (GMT-5) abre la ventana de las últimas 6, 8, 12 o 24 horas y el correo sale
             a los destinatarios del cliente.
           </CardDescription>

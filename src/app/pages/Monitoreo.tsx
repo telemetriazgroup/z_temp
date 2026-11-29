@@ -145,7 +145,13 @@ export default function Monitoreo() {
     const timer = window.setTimeout(() => {
       void fetch(`/reefer/api/correo/dashboard/monitoreo/eventos?${params}`, { headers: sessionHeaders() })
         .then(async (res) => {
-          const body = await res.json();
+          const text = await res.text();
+          let body: { ok?: boolean; error?: string; data?: { eventos?: EventoFlota[] } } = {};
+          try {
+            body = text ? JSON.parse(text) : {};
+          } catch {
+            throw new Error(res.ok ? 'Respuesta inválida' : `Error ${res.status}`);
+          }
           if (!res.ok || body.ok === false) throw new Error(body.error || `Error ${res.status}`);
           setEventos(body.data?.eventos ?? []);
           setEventosError(null);

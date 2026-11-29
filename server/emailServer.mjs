@@ -106,7 +106,8 @@ import { createInformeRouter } from './lib/informe/routes.js';
 import { createCampanasRouter } from './lib/informe/campanasRoutes.js';
 import { tickCampanas } from './lib/informe/campanas.js';
 import { ensureAnalisisSchema } from './lib/db.js';
-import { captureDashboardSnapshotSafe } from './lib/dashboard/snapshot.js';
+import { captureDashboardSourceSafe } from './lib/dashboard/snapshot.js';
+import { MS_ENTRE_ORIGENES, telemetrySourceCount } from './lib/telemetry.js';
 import {
   deleteSchedule,
   listSchedulesPublic,
@@ -119,9 +120,6 @@ import { buildExternalAlertMonitor } from './lib/externalAlertMonitor.js';
 
 const PORT = Number(process.env.CORREO_PORT ?? 3003);
 const POLL_MS = Number(process.env.CORREO_POLL_MS ?? 2 * 60 * 1000);
-const DASHBOARD_SNAPSHOT_MS = Number(
-  process.env.DASHBOARD_SNAPSHOT_MS ?? Math.max(POLL_MS, 5 * 60 * 1000)
-);
 /** Si está definido, la ruta externa exige header `x-api-key` o `?apiKey=`. */
 const EXTERNAL_API_KEY = process.env.CORREO_EXTERNAL_API_KEY?.trim() || '';
 const app = express();
@@ -1570,23 +1568,22 @@ app.listen(PORT, '0.0.0.0', () => {
         })
         .then((wa) => console.log('[wa] sesión', wa?.fase ?? 'ok'))
         .catch((e) => console.warn('[wa] inicio diferido:', e.message));
-      setTimeout(() => {
-        captureDashboardSnapshotSafe({ trigger: 'boot' })
-          .then(async (r) => {
-            console.log('[dashboard] snapshot inicial', r?.id ?? r?.skipped ?? 'ok');
-            const senal = await processSenalIncrementalSafe();
-            if (senal?.processed)
-              console.log('[senal] incremental inicial', senal.processed);
+      let turnoOrigen = 0;
+      const totalOrigenes = telemetrySourceCount();
+      const consultarSiguienteOrigen = () => {
+        const index = turnoOrigen;
+        turnoOrigen = (turnoOrigen + 1) % totalOrigenes;
+        captureDashboardSourceSafe({ trigger: 'interval', index })
+          .then(() => {
+            if (index !== totalOrigenes - 1) return null;
+            return processSenalIncrementalSafe();
           })
-          .catch((e) => console.warn('[dashboard] snapshot inicial:', e.message));
-      }, 8000);
-      setInterval(() => {
-        captureDashboardSnapshotSafe({ trigger: 'interval' })
-          .then(() => processSenalIncrementalSafe())
-          .catch((e) => console.warn('[dashboard] snapshot:', e.message));
-      }, DASHBOARD_SNAPSHOT_MS);
+          .catch((e) => console.warn('[dashboard] origen:', e.message));
+      };
+      setTimeout(consultarSiguienteOrigen, 8000);
+      setInterval(consultarSiguienteOrigen, MS_ENTRE_ORIGENES);
       console.log(
-        `[dashboard] snapshots cada ${DASHBOARD_SNAPSHOT_MS / 1000}s (+señal incremental)`
+        `[dashboard] un origen por minuto; cada uno cada ${(MS_ENTRE_ORIGENES * totalOrigenes) / 1000}s`
       );
     })
     .catch((e) => console.warn('[analisis/dashboard] esquema diferido:', e.message));

@@ -1,4 +1,10 @@
-import { fetchSourcesDetailed, deviceRowKey } from '../telemetry.js';
+import {
+  fetchSourcesDetailed,
+  fetchOneSource,
+  telemetrySourceAt,
+  listTelemetrySources,
+  deviceRowKey,
+} from '../telemetry.js';
 import { recordLinkProbes } from './linkHealth.js';
 import { upsertKnownDevices } from './deviceRegistry.js';
 import { ensureDashboardSchema } from '../db.js';
@@ -194,29 +200,26 @@ function linkSummary(link) {
   };
 }
 
-/**
- * El sistema consulta las APIs y deja la flota en PostgreSQL.
- * Un origen lento o caído no borra sus equipos: se conserva el último payload.
- * Una respuesta vacía tampoco marca ausencias (evita un glitch que vacíe el origen).
- */
-export async function captureDashboardSnapshot({ trigger = 'interval' } = {}) {
-  await ensureDashboardSchema();
-  const startedAt = new Date().toISOString();
-  await saveSyncState({
-    started_at: startedAt,
-    finished_at: null,
-    trigger,
-    ok: null,
-    error: null,
-    detail: { phase: 'fetching' },
-  });
+async function resumenesDeEnlaces(links, { conservarPrevios }) {
+  const summaries = links.map(linkSummary);
+  if (!conservarPrevios) return summaries;
+  const previo = await getSyncState().catch(() => null);
+  const anteriores = Array.isArray(previo?.detail?.links) ? previo.detail.links : [];
+  const porCodigo = new Map(anteriores.map((link) => [link.codigo, link]));
+  for (const summary of summaries) porCodigo.set(summary.codigo, summary);
+  const orden = listTelemetrySources().map((source) => source.codigo);
+  return orden.map((codigo) => porCodigo.get(codigo)).filter(Boolean);
+}
 
-  const { links } = await fetchSourcesDetailed({ timeoutMs: 50_000 });
+/**
+ * Guarda lo que respondieron los orígenes consultados.
+ * Un origen lento o caído no borra sus equipos: se conserva el último payload.
+ * Una respuesta vacía tampoco marca ausencias.
+ */
+async function persistirEnlaces(links, { trigger, startedAt, guardarFlota, conservarPrevios }) {
   const seenAt = new Date().toISOString();
-  const summaries = [];
 
   for (const link of links) {
-    summaries.push(linkSummary(link));
     if (!link.ok) continue;
     const list = Array.isArray(link.dispositivos) ? link.dispositivos : [];
     if (list.length === 0) continue;
@@ -236,20 +239,21 @@ export async function captureDashboardSnapshot({ trigger = 'interval' } = {}) {
     console.warn('[dashboard] sondas:', e.message);
   }
 
-  const stored = await loadCurrentDispositivos();
-  if (stored.length > 0) {
-    registrarEventosMonitoreoEnBackground(stored);
-    guardarLecturasDeFlotaEnBackground(stored);
+  const frescos = links.flatMap((link) => (link.ok ? link.dispositivos ?? [] : []));
+  if (frescos.length > 0) {
+    registrarEventosMonitoreoEnBackground(frescos);
+    guardarLecturasDeFlotaEnBackground(frescos);
     try {
-      await upsertKnownDevices(stored);
+      await upsertKnownDevices(frescos);
     } catch (e) {
       console.warn('[dashboard] equipos conocidos:', e.message);
     }
   }
 
+  const stored = await loadCurrentDispositivos();
   let saved = null;
   let fleetCounts = null;
-  if (stored.length > 0) {
+  if (guardarFlota && stored.length > 0) {
     const { fleet, samples } = computeFleetCounts(stored);
     fleetCounts = fleet;
     saved = await saveSnapshotTransaction(fleet, samples);
@@ -261,6 +265,7 @@ export async function captureDashboardSnapshot({ trigger = 'interval' } = {}) {
   }
 
   const counts = await countCurrentDevices();
+  const summaries = await resumenesDeEnlaces(links, { conservarPrevios });
   const anyOk = summaries.some((l) => l.ok && l.deviceCount > 0);
   const detail = {
     links: summaries,
@@ -294,13 +299,52 @@ export async function captureDashboardSnapshot({ trigger = 'interval' } = {}) {
   };
 }
 
+/**
+ * Consulta los cuatro orígenes juntos. Lo usa «Sincronizar ahora».
+ * El ciclo automático no pasa por aquí: rota un origen por minuto.
+ */
+export async function captureDashboardSnapshot({ trigger = 'manual' } = {}) {
+  await ensureDashboardSchema();
+  const startedAt = new Date().toISOString();
+  await saveSyncState({
+    started_at: startedAt,
+    finished_at: null,
+    trigger,
+    ok: null,
+    error: null,
+    detail: { phase: 'fetching' },
+  });
+  const { links } = await fetchSourcesDetailed({ timeoutMs: 50_000 });
+  return persistirEnlaces(links, {
+    trigger,
+    startedAt,
+    guardarFlota: true,
+    conservarPrevios: false,
+  });
+}
+
+/** Un origen de la rotación. El índice 0 es Túnel y el 3 es TermoKing. */
+export async function captureDashboardSource({ trigger = 'interval', index = 0 } = {}) {
+  await ensureDashboardSchema();
+  const turno = telemetrySourceAt(index);
+  const startedAt = new Date().toISOString();
+  console.log(`[dashboard] origen ${turno.codigo} (${turno.index + 1}/${turno.total})`);
+  const link = await fetchOneSource(turno.index, { timeoutMs: 50_000 });
+  return persistirEnlaces([link], {
+    trigger,
+    startedAt,
+    guardarFlota: turno.index === turno.total - 1,
+    conservarPrevios: true,
+  });
+}
+
 let capturing = false;
 
-export async function captureDashboardSnapshotSafe(opts) {
+async function capturarConCandado(run, opts) {
   if (capturing) return { skipped: 'busy' };
   capturing = true;
   try {
-    return await captureDashboardSnapshot(opts);
+    return await run(opts);
   } catch (e) {
     await saveSyncState({
       started_at: new Date().toISOString(),
@@ -314,6 +358,14 @@ export async function captureDashboardSnapshotSafe(opts) {
   } finally {
     capturing = false;
   }
+}
+
+export function captureDashboardSnapshotSafe(opts) {
+  return capturarConCandado(captureDashboardSnapshot, opts);
+}
+
+export function captureDashboardSourceSafe(opts) {
+  return capturarConCandado(captureDashboardSource, opts);
 }
 
 export function dashboardSyncInProgress() {

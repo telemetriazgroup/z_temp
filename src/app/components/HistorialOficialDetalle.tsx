@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchBuscarDatosOficiales } from '../api/datosOficiales';
 import {
   claveLectura,
-  fetchLecturasDesde,
   fetchLecturasEnVivo,
   fetchLecturasRango,
   fetchLecturasRecientes,
@@ -80,6 +79,7 @@ import {
   tableColumnHeader,
   type HistorialVistaPrefs,
 } from '../modules/historialVista';
+import { toast } from 'sonner';
 import { HistorialReeferChart } from './HistorialReeferChart';
 import { HistorialVistaConfigDialog } from './HistorialVistaConfigDialog';
 import {
@@ -186,10 +186,10 @@ export function HistorialOficialDetalle({
   const respuestaRef = useRef(respuesta);
   respuestaRef.current = respuesta;
   const [enVivoCargando, setEnVivoCargando] = useState(false);
-  const [avisoEnVivo, setAvisoEnVivo] = useState<string | null>(null);
   const [nuevasClaves, setNuevasClaves] = useState<Set<string>>(() => new Set());
   const seguimientoRef = useRef(true);
   const cursorRef = useRef<string | null>(null);
+  const ultimoAvisoRef = useRef(0);
   const resalteTimer = useRef<number | null>(null);
 
   const recortarAcceso = useCallback(
@@ -378,7 +378,6 @@ export function HistorialOficialDetalle({
         const local = await fetchLecturasRango(codigo, imei, fi, ff);
         if (local.fuente === 'local') {
           setCargando(true);
-          setAvisoEnVivo(null);
           aplicarVentana(local.datos, local.desde ?? fi.toISOString(), local.hasta ?? ff.toISOString(), local.ultima, {
             seguir: ff.getTime() >= Date.now() - 2 * 60 * 1000,
             ajustarFechas: false,
@@ -397,7 +396,6 @@ export function HistorialOficialDetalle({
   const cargarUltimasHoras = useCallback(async () => {
     setCargando(true);
     setError(null);
-    setAvisoEnVivo(null);
     try {
       const res = await fetchLecturasRecientes(codigo, imei);
       aplicarVentana(res.datos, res.desde, res.hasta, res.ultima, {
@@ -412,26 +410,54 @@ export function HistorialOficialDetalle({
     }
   }, [codigo, imei, aplicarVentana]);
 
+  const horaDe = useCallback(
+    (iso: string | null | undefined) => {
+      if (!iso) return 'la última lectura';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return 'la última lectura';
+      return d.toLocaleTimeString('es-PE', {
+        timeZone: displayTz.iana,
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      });
+    },
+    [displayTz.iana]
+  );
+
+  const avisarLecturas = useCallback(
+    (cantidad: number, ultimaIso: string | null) => {
+      const hora = horaDe(ultimaIso);
+      const texto =
+        cantidad <= 0
+          ? `Aún sin datos nuevos desde las ${hora}.`
+          : cantidad === 1
+            ? `Se cargó 1 dato a las ${hora}.`
+            : `Se cargaron ${cantidad} datos. El último es de las ${hora}.`;
+      toast.message(texto, { duration: 5000 });
+    },
+    [horaDe]
+  );
+
   const pedirEnVivo = useCallback(async () => {
     setEnVivoCargando(true);
-    setAvisoEnVivo(null);
     seguimientoRef.current = true;
     try {
       const res = await fetchLecturasEnVivo(codigo, imei);
       setError(null);
-      const agrego = res.datos.length > 0 && incorporar(res.datos, { irAlInicio: true });
+      const cantidad = res.datos.length;
+      if (cantidad > 0) incorporar(res.datos, { irAlInicio: true });
       if (res.ultima) cursorRef.current = res.ultima;
-      setAvisoEnVivo(
-        agrego
-          ? `Se añadieron ${res.datos.length} lecturas nuevas.`
-          : 'La API externa no tiene lecturas más nuevas que las ya guardadas.'
-      );
+      avisarLecturas(cantidad, res.ultima ?? cursorRef.current);
     } catch (e) {
-      setAvisoEnVivo(e instanceof Error ? e.message : 'No se pudo consultar la API externa');
+      toast.error(e instanceof Error ? e.message : 'No se pudo consultar la API externa', {
+        duration: 5000,
+      });
     } finally {
       setEnVivoCargando(false);
     }
-  }, [codigo, imei, incorporar]);
+  }, [codigo, imei, incorporar, avisarLecturas]);
 
   const focusRef = useRef(focusRango);
   focusRef.current = focusRango;
@@ -524,18 +550,20 @@ export function HistorialOficialDetalle({
     const tick = async () => {
       if (stop || !seguimientoRef.current) return;
       if (document.visibilityState === 'hidden') return;
-      const after = cursorRef.current;
-      if (!after) return;
+      const ahora = Date.now();
+      if (ahora - ultimoAvisoRef.current < 90_000) return;
+      ultimoAvisoRef.current = ahora;
       try {
-        const res = await fetchLecturasDesde(codigo, imei, after);
-        if (stop || res.datos.length === 0) return;
-        incorporar(res.datos);
+        const res = await fetchLecturasEnVivo(codigo, imei);
+        if (stop) return;
+        if (res.datos.length > 0) incorporar(res.datos);
         if (res.ultima) cursorRef.current = res.ultima;
+        avisarLecturas(res.datos.length, res.ultima ?? cursorRef.current);
       } catch {
         // El siguiente ciclo vuelve a intentar sin tapar la gráfica.
       }
     };
-    const id = window.setInterval(() => void tick(), 20_000);
+    const id = window.setInterval(() => void tick(), 2 * 60 * 1000);
     const alVolver = () => {
       if (document.visibilityState === 'visible') void tick();
     };
@@ -545,7 +573,7 @@ export function HistorialOficialDetalle({
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', alVolver);
     };
-  }, [codigo, imei, incorporar]);
+  }, [codigo, imei, incorporar, avisarLecturas]);
 
   const datosBase: DatoOficialHistorial[] = respuesta?.data.datos ?? [];
   const datosCompletos = useMemo(() => {
@@ -943,10 +971,6 @@ export function HistorialOficialDetalle({
             </div>
           </div>
 
-          {avisoEnVivo != null && (
-            <p className="text-xs text-muted-foreground">{avisoEnVivo}</p>
-          )}
-
           {cargando && (
             <div className="flex items-center justify-center py-16 text-muted-foreground gap-3">
               <RefreshCw className="h-8 w-8 animate-spin" />
@@ -985,7 +1009,6 @@ export function HistorialOficialDetalle({
                   {filtroVistaMs != null
                     ? ` · Filtro sobre ${datosBase.length} registros en memoria`
                     : ` · Registros: ${respuesta.data.total_datos}`}
-                  {' · Las lecturas nuevas se añaden solas. En vivo pide a la API solo lo que falta.'}
                 </p>
               )}
 
