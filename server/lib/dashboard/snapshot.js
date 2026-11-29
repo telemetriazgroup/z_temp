@@ -299,7 +299,8 @@ async function persistirEnlaces(links, { trigger, startedAt, guardarFlota, conse
 
 /**
  * Consulta los cuatro orígenes juntos. Lo usa «Sincronizar ahora».
- * El ciclo automático no pasa por aquí: rota un origen por minuto.
+ * El ciclo automático no pasa por aquí: Túnel y TermoKing en el minuto par,
+ * StarCool 2 y StarCool en el impar, uno tras otro.
  */
 export async function captureDashboardSnapshot({ trigger = 'manual' } = {}) {
   await ensureDashboardSchema();
@@ -321,8 +322,12 @@ export async function captureDashboardSnapshot({ trigger = 'manual' } = {}) {
   });
 }
 
-/** Un origen de la rotación. El índice 0 es Túnel y el 3 es TermoKing. */
-export async function captureDashboardSource({ trigger = 'interval', index = 0 } = {}) {
+/** Un origen. El ciclo automático pide el par del minuto, uno tras otro. */
+export async function captureDashboardSource({
+  trigger = 'interval',
+  index = 0,
+  guardarFlota,
+} = {}) {
   await ensureDashboardSchema();
   const turno = telemetrySourceAt(index);
   const startedAt = new Date().toISOString();
@@ -331,7 +336,7 @@ export async function captureDashboardSource({ trigger = 'interval', index = 0 }
   return persistirEnlaces([link], {
     trigger,
     startedAt,
-    guardarFlota: turno.index === turno.total - 1,
+    guardarFlota: guardarFlota ?? turno.index === turno.total - 1,
     conservarPrevios: true,
   });
 }

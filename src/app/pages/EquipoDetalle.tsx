@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { dispositivoTieneHistorialOficial } from '../api/datosOficiales';
 import { HistorialOficialDetalle } from '../components/HistorialOficialDetalle';
+import { OsoVelo } from '../components/OsoEspera';
 import { AnalisisTelemetriaPanel } from '../components/AnalisisTelemetriaPanel';
 import type {
   DatoOficialHistorial,
@@ -335,10 +336,13 @@ export default function EquipoDetalle() {
     [location.state, imei, codigoParam]
   );
 
+  const semilla =
+    passedDevice ?? findDispositivo(imei, codigoParam || null);
   const [dispositivo, setDispositivo] = useState<DispositivoUltimoEstado | null>(
-    null
+    semilla
   );
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(semilla == null);
+  const [conectado, setConectado] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshMensaje, setRefreshMensaje] = useState<string | null>(null);
@@ -397,6 +401,12 @@ export default function EquipoDetalle() {
       detail: { imei, codigo: codigoParam || undefined },
     });
   }, [user?.username, imei, codigoParam]);
+
+  useEffect(() => {
+    setConectado(false);
+    const espera = window.setTimeout(() => setConectado(true), 1000);
+    return () => window.clearTimeout(espera);
+  }, [imei, codigoParam]);
 
   useEffect(() => {
     if (!imei) {
@@ -540,16 +550,9 @@ export default function EquipoDetalle() {
     );
   }
 
-  if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center py-20 gap-4">
-        <RefreshCw className="h-10 w-10 animate-spin text-muted-foreground" />
-        <p className="text-muted-foreground">Cargando detalle del equipo…</p>
-      </div>
-    );
-  }
+  const mostrarOso = !conectado || (loading && dispositivo == null);
 
-  if (error || dispositivo == null) {
+  if (!mostrarOso && (error || dispositivo == null)) {
     return (
       <div className="space-y-6">
         <Button variant="outline" asChild>
@@ -575,7 +578,7 @@ export default function EquipoDetalle() {
     );
   }
 
-  if (sinAcceso) {
+  if (!mostrarOso && sinAcceso) {
     return (
       <div className="space-y-4">
         <Button variant="outline" asChild>
@@ -586,6 +589,19 @@ export default function EquipoDetalle() {
         </Button>
         <p className="text-muted-foreground">No tiene permiso para ver este equipo.</p>
       </div>
+    );
+  }
+
+  if (dispositivo == null || sinAcceso) {
+    return (
+      <>
+        <OsoVelo mensaje="Conectando con el dispositivo ..." />
+        <div className="flex min-h-[40vh] items-center justify-center text-sm text-muted-foreground">
+          {sinAcceso
+            ? 'No tiene permiso para ver este equipo.'
+            : 'Preparando el equipo…'}
+        </div>
+      </>
     );
   }
 
@@ -600,6 +616,8 @@ export default function EquipoDetalle() {
     !(ud.latitud === 0 && ud.longitud === 0);
 
   return (
+    <>
+      {mostrarOso && <OsoVelo mensaje="Conectando con el dispositivo ..." />}
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <Button variant="outline" asChild className="w-fit">
@@ -839,5 +857,6 @@ export default function EquipoDetalle() {
         />
       )}
     </div>
+    </>
   );
 }

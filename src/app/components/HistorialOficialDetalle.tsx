@@ -84,6 +84,7 @@ import {
 } from '../modules/historialVista';
 import { toast } from 'sonner';
 import { HistorialReeferChart } from './HistorialReeferChart';
+import { OsoEspera } from './OsoEspera';
 import { HistorialVistaConfigDialog } from './HistorialVistaConfigDialog';
 import {
   RefreshCw,
@@ -173,6 +174,8 @@ export function HistorialOficialDetalle({
     hasta: number;
   } | null>(null);
   const [cargando, setCargando] = useState(true);
+  const [osoLecturas, setOsoLecturas] = useState(true);
+  const osoDesdeRef = useRef(Date.now());
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(25);
@@ -381,17 +384,20 @@ export function HistorialOficialDetalle({
       return false;
     }
     setMarcarRango(false);
+    osoDesdeRef.current = Date.now();
+    setOsoLecturas(true);
+    setCargando(true);
     const span = ff.getTime() - fi.getTime();
     if (span <= 24 * 60 * 60 * 1000) {
       try {
         const local = await fetchLecturasRango(codigo, imei, fi, ff);
         if (local.fuente === 'local') {
-          setCargando(true);
           aplicarVentana(local.datos, local.desde ?? fi.toISOString(), local.hasta ?? ff.toISOString(), local.ultima, {
             seguir: ff.getTime() >= Date.now() - 2 * 60 * 1000,
             ajustarFechas: false,
             marcarRango: false,
           });
+          await new Promise((resolver) => window.setTimeout(resolver, 40));
           setCargando(false);
           return true;
         }
@@ -733,6 +739,25 @@ export function HistorialOficialDetalle({
 
   const exportacionDeshabilitada =
     cargando || datosCompletos.length === 0 || rangoExport == null;
+  const rangoEscrito = rangoExport
+    ? `${formatDateTimeInTz(rangoExport.desde, displayTz.iana)} — ${formatDateTimeInTz(rangoExport.hasta, displayTz.iana)}`
+    : null;
+
+  useEffect(() => {
+    if (cargando) {
+      osoDesdeRef.current = Date.now();
+      setOsoLecturas(true);
+      return;
+    }
+    const falta = 800 - (Date.now() - osoDesdeRef.current);
+    if (falta <= 0) {
+      setOsoLecturas(false);
+      return;
+    }
+    const t = window.setTimeout(() => setOsoLecturas(false), falta);
+    return () => window.clearTimeout(t);
+  }, [cargando]);
+
 
   const ejecutarExportacion = (
     fn: () => void,
@@ -1020,14 +1045,17 @@ export function HistorialOficialDetalle({
             </div>
           </div>
 
-          {cargando && (
-            <div className="flex items-center justify-center py-16 text-muted-foreground gap-3">
-              <RefreshCw className="h-8 w-8 animate-spin" />
-              Cargando lecturas…
-            </div>
+          {osoLecturas && (
+            <section className="flex min-h-[420px] items-center justify-center rounded-md border bg-background">
+              <OsoEspera
+                tamano="md"
+                mensaje="Cargando lecturas"
+                detalle={rangoEscrito}
+              />
+            </section>
           )}
 
-          {!cargando && error != null && (
+          {!osoLecturas && error != null && (
             <div className="rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive">
               {error}
               <Button
@@ -1040,7 +1068,7 @@ export function HistorialOficialDetalle({
             </div>
           )}
 
-          {!cargando && !error && respuesta != null && (
+          {!osoLecturas && !error && respuesta != null && (
             <>
               {respuesta.data.total_datos != null && (
                 <p className="text-xs text-muted-foreground">

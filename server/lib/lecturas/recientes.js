@@ -109,16 +109,23 @@ export async function guardarLecturasDeFlota(dispositivos) {
   return n;
 }
 
-let guardando = false;
+let colaGuardado = Promise.resolve();
 
+/** Encola cada lote. El par del minuto no puede perder al segundo origen. */
 export function guardarLecturasDeFlotaEnBackground(dispositivos) {
-  if (guardando) return;
-  guardando = true;
-  guardarLecturasDeFlota(dispositivos)
-    .catch((e) => console.warn('[lecturas] flota', e.message))
-    .finally(() => {
-      guardando = false;
-    });
+  const lote = Array.isArray(dispositivos) ? dispositivos.slice() : [];
+  colaGuardado = colaGuardado
+    .then(() => guardarLecturasDeFlota(lote))
+    .catch((e) => console.warn('[lecturas] flota', e.message));
+  return colaGuardado;
+}
+
+/** Hay tramas para el lapso pedido. 12 h piden 11 h; una ventana corta pide una hora menos. */
+export function cubreVentanaAlerta(coberturaMs, ventanaMs) {
+  const ventana = Number(ventanaMs);
+  if (!Number.isFinite(coberturaMs) || !Number.isFinite(ventana) || ventana <= 0) return false;
+  const pide = Math.min(COBERTURA_MINIMA_MS, Math.max(30 * 60 * 1000, ventana - 60 * 60 * 1000));
+  return coberturaMs >= pide;
 }
 
 async function ultimaDe(rowKey) {
@@ -294,6 +301,39 @@ async function leerPosteriores(rowKey, ultima) {
     [rowKey, ultima]
   );
   return r.rows.map(puntoDesdeFila);
+}
+
+/**
+ * Lecturas del programa para una alerta de N horas.
+ * Si ese lapso ya está guardado, no llama a la API de detalle.
+ * Si falta, trae el hueco una vez, lo guarda y responde desde la base.
+ */
+export async function lecturasParaAlerta({ codigo, imei, horas = 12, ancla } = {}) {
+  await ensureLecturasSchema();
+  const rowKey = `${codigo}-${imei}`;
+  const hasta = ancla ? new Date(ancla) : new Date();
+  const fin = Number.isNaN(hasta.getTime()) ? new Date() : hasta;
+  const ventana = Math.max(1, Number(horas) || 12) * 60 * 60 * 1000;
+  const desde = new Date(fin.getTime() - ventana);
+  let datos = await leerEntre(rowKey, desde, fin);
+  let cobertura = coberturaDe(datos, fin);
+  if (datos.length >= 2 && cubreVentanaAlerta(cobertura, ventana)) {
+    return respuesta(datos, { fuente: 'programa', completa: true });
+  }
+  if (!(await rellenoHecho(rowKey, fin))) {
+    try {
+      await traerYGuardar(codigo, imei, desde, fin);
+      await marcarRelleno(rowKey, fin);
+      datos = await leerEntre(rowKey, desde, fin);
+      cobertura = coberturaDe(datos, fin);
+    } catch (e) {
+      console.warn('[lecturas] alerta', rowKey, e.message);
+    }
+  }
+  return respuesta(datos, {
+    fuente: 'programa',
+    completa: datos.length >= 2 && cubreVentanaAlerta(cobertura, ventana),
+  });
 }
 
 /** Rango dentro de las 24 h locales. Si pide días anteriores, la fuente es la API externa. */

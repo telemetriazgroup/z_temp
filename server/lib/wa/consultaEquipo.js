@@ -3,7 +3,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { query } from '../db.js';
 import { resolveRangoOptsForDevice } from '../deviceAlertConfigRepository.js';
-import { fetchHistorialUltimasHoras, rowEnRangoEffective } from '../historicalTelemetry.js';
+import { rowEnRangoEffective } from '../historicalTelemetry.js';
+import { lecturasParaAlerta } from '../lecturas/recientes.js';
 import { getHistorialVistaPrefs } from '../historialVistaPrefsRepository.js';
 import { parseTelemetryTimestamp } from '../timezone.js';
 import { evaporadorParaGrafica, evaporadorValido, usdaValido } from '../lecturasValidas.js';
@@ -486,11 +487,11 @@ export function armarTablaAlerta(filas, codigo, nombre) {
 }
 
 /**
- * Foto de 20 datos, uno cada 10 minutos, tomada del historial que exista.
+ * Foto de 20 datos, uno cada 10 minutos, de las lecturas guardadas.
  * Solo se envía si el equipo está fuera de rango o apagado.
  */
 export async function imagenDatosRelevantes(e) {
-  const { filas } = await filasHistorial(e, 24);
+  const { filas } = await filasHistorial(e, 12);
   const puntos = filas.map(filaParaTabla).filter((p) => p.at);
   const tabla = armarTablaAlerta(puntos, e.codigo, etiqueta(e));
   if (!tabla) return null;
@@ -944,11 +945,16 @@ export async function filasHistorial(e, horas) {
   const ancla = anclaConexion(e);
   const nota = notaConexion(e, ancla);
   try {
-    const data = await fetchHistorialUltimasHoras(e.codigo, e.imei, horas, ancla);
-    const datos = dedupeFilas(Array.isArray(data?.datos) ? data.datos : []);
-    if (datos.length) return { filas: datos, origen: 'historial oficial', ancla, nota };
+    const local = await lecturasParaAlerta({
+      codigo: e.codigo,
+      imei: e.imei,
+      horas,
+      ancla,
+    });
+    const datos = dedupeFilas(Array.isArray(local?.datos) ? local.datos : []);
+    if (datos.length) return { filas: datos, origen: 'lecturas guardadas', ancla, nota };
   } catch (err) {
-    console.warn('[wa] historial', e.imei, err.message);
+    console.warn('[wa] lecturas', e.imei, err.message);
   }
   const local = dedupePuntos([...(await muestrasLocales(e.imei, null, 400))].reverse());
   const hasta = ancla.getTime();

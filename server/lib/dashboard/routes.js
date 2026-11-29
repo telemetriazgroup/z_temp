@@ -3,7 +3,7 @@ import { ensureDashboardSchema } from '../db.js';
 import { getEnvios, getIncidentes } from '../alertEngine.js';
 import { getUserByUsername } from '../usersRepository.js';
 import { getDeviceNameByRowKey } from '../deviceNamesRepository.js';
-import { deviceRowKey, MS_ENTRE_ORIGENES, telemetrySourceCount } from '../telemetry.js';
+import { deviceRowKey, MS_CICLO_ORIGEN, MS_ENTRE_ORIGENES } from '../telemetry.js';
 import { dispositivoPermitido, imeisDuplicadosEn } from '../asignacionEquipo.js';
 import {
   getPeriodAverages,
@@ -337,7 +337,7 @@ export function createDashboardRouter() {
         }),
         getLinkStatuses(),
       ]);
-      const intervalMs = MS_ENTRE_ORIGENES * telemetrySourceCount();
+      const intervalMs = MS_CICLO_ORIGEN;
       const origenMs = MS_ENTRE_ORIGENES;
       res.json({
         ok: true,

@@ -73,7 +73,7 @@ export default function Sincronizacion() {
 
   if (!isSuper) return <Navigate to="/" replace />;
 
-  const minutes = Math.round((status?.intervalMs ?? 240000) / 60000);
+  const minutes = Math.round((status?.intervalMs ?? 120000) / 60000);
   const links = status?.state?.detail?.links?.length
     ? status.state.detail.links
     : status?.links ?? [];
@@ -85,10 +85,10 @@ export default function Sincronizacion() {
         <div>
           <h1 className="text-3xl font-bold">Sincronización</h1>
           <p className="text-muted-foreground mt-1 max-w-2xl">
-            Cada minuto se consulta un origen, en este orden: Túnel, StarCool,
-            StarCool 2 y TermoKing. Al minuto siguiente vuelve a empezar por Túnel.
-            Cada origen queda al día cada {minutes} minutos. El listado usa esa copia.
-            Si un equipo deja de venir en la API, se conserva con su último dato.
+            En los minutos pares se consultan Túnel y TermoKing, uno después del
+            otro. En los impares, StarCool 2 y StarCool. No se cruzan. Cada origen
+            queda al día cada {minutes} minutos. El listado usa esa copia. Si un
+            equipo deja de venir en la API, se conserva con su último dato.
           </p>
         </div>
         <Button onClick={() => void runNow()} disabled={running || loading}>

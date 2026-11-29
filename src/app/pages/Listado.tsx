@@ -27,6 +27,7 @@ import {
   computeRangoLimites,
 } from '../modules/correo/rangoTemperatura';
 import type { DeviceAlertConfig } from '../modules/correo/types';
+import { OsoVelo } from '../components/OsoEspera';
 import { Input } from '../components/ui/input';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -552,6 +553,11 @@ export default function Listado() {
   const dispositivos = data?.data?.dispositivos ?? [];
   // No bloquear si ya hay flota (Inicio / KPI → Listado reutiliza caché).
   const loading = fleetLoading && !data;
+  const [listoMinimo, setListoMinimo] = useState(false);
+  useEffect(() => {
+    const t = window.setTimeout(() => setListoMinimo(true), 1000);
+    return () => window.clearTimeout(t);
+  }, []);
   const error = fleetError;
 
   const imeisRepetidos = useMemo(() => imeisDuplicados(dispositivos), [dispositivos]);
@@ -735,7 +741,9 @@ export default function Listado() {
     });
   };
 
-  if (error && !data) {
+  const mostrarOso = !listoMinimo || loading;
+
+  if (error && !data && listoMinimo) {
     return (
       <div className="space-y-6">
         <div className="rounded-lg border border-red-200 bg-red-50 p-6 flex flex-col items-center gap-4">
@@ -752,13 +760,12 @@ export default function Listado() {
 
   return (
     <div className="space-y-6">
-      {loading ? (
-        <div className="flex flex-col items-center justify-center py-20 gap-4">
-          <RefreshCw className="h-10 w-10 animate-spin text-gray-400" />
-          <p className="text-gray-500">{t('common.loading')}</p>
+      {mostrarOso && <OsoVelo mensaje="Procesando información…" />}
+      {data == null ? (
+        <div className="flex flex-col items-center justify-center py-16 gap-3 text-sm text-muted-foreground">
+          Preparando el listado…
         </div>
-      ) : null}
-      {data != null && (
+      ) : (
       <>
       <div className="flex justify-between items-center">
         <div>

@@ -107,7 +107,7 @@ import { createCampanasRouter } from './lib/informe/campanasRoutes.js';
 import { tickCampanas } from './lib/informe/campanas.js';
 import { ensureAnalisisSchema } from './lib/db.js';
 import { captureDashboardSourceSafe } from './lib/dashboard/snapshot.js';
-import { MS_ENTRE_ORIGENES, telemetrySourceCount } from './lib/telemetry.js';
+import { grupoDelMinuto } from './lib/telemetry.js';
 import {
   deleteSchedule,
   listSchedulesPublic,
@@ -1568,22 +1568,44 @@ app.listen(PORT, '0.0.0.0', () => {
         })
         .then((wa) => console.log('[wa] sesión', wa?.fase ?? 'ok'))
         .catch((e) => console.warn('[wa] inicio diferido:', e.message));
-      let turnoOrigen = 0;
-      const totalOrigenes = telemetrySourceCount();
-      const consultarSiguienteOrigen = () => {
-        const index = turnoOrigen;
-        turnoOrigen = (turnoOrigen + 1) % totalOrigenes;
-        captureDashboardSourceSafe({ trigger: 'interval', index })
-          .then(() => {
-            if (index !== totalOrigenes - 1) return null;
-            return processSenalIncrementalSafe();
-          })
-          .catch((e) => console.warn('[dashboard] origen:', e.message));
+      let ocupado = false;
+      let minutoHecho = '';
+      const consultarGrupoDelMinuto = () => {
+        if (ocupado) return;
+        const ahora = new Date();
+        const clave = [
+          ahora.getFullYear(),
+          ahora.getMonth(),
+          ahora.getDate(),
+          ahora.getHours(),
+          ahora.getMinutes(),
+        ].join('-');
+        if (minutoHecho === clave) return;
+        minutoHecho = clave;
+        const grupo = grupoDelMinuto(ahora);
+        ocupado = true;
+        console.log(
+          `[dashboard] minuto ${grupo.par ? 'par' : 'impar'} ${ahora.getMinutes()}: ${grupo.codigos.join(' → ')}`
+        );
+        (async () => {
+          for (let i = 0; i < grupo.indices.length; i += 1) {
+            await captureDashboardSourceSafe({
+              trigger: 'interval',
+              index: grupo.indices[i],
+              guardarFlota: i === grupo.indices.length - 1,
+            });
+          }
+          if (!grupo.par) await processSenalIncrementalSafe();
+        })()
+          .catch((e) => console.warn('[dashboard] grupo:', e.message))
+          .finally(() => {
+            ocupado = false;
+          });
       };
-      setTimeout(consultarSiguienteOrigen, 8000);
-      setInterval(consultarSiguienteOrigen, MS_ENTRE_ORIGENES);
+      setTimeout(consultarGrupoDelMinuto, 8000);
+      setInterval(consultarGrupoDelMinuto, 5_000);
       console.log(
-        `[dashboard] un origen por minuto; cada uno cada ${(MS_ENTRE_ORIGENES * totalOrigenes) / 1000}s`
+        '[dashboard] pares: Túnel y TermoKing; impares: StarCool 2 y StarCool; cada origen cada 120s'
       );
     })
     .catch((e) => console.warn('[analisis/dashboard] esquema diferido:', e.message));

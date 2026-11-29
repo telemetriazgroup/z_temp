@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { listTelemetrySources, resumenFlota, urlDeFlota } from './telemetry.js';
+import { grupoDelMinuto, listTelemetrySources, resumenFlota, urlDeFlota } from './telemetry.js';
 
 const tunel = urlDeFlota('http://161.132.53.51:9051', '/Tunel/ultimo_estado_dispositivos/');
 const termo = urlDeFlota('http://161.132.53.51:9051', '/TermoKing/ultimo_estado_dispositivos/');
@@ -41,5 +41,14 @@ assert.deepEqual(resumen, {
   powerOff: 20,
 });
 assert.equal(resumenFlota(null), null);
+
+const par = grupoDelMinuto(new Date('2026-11-29T15:02:00Z'));
+const impar = grupoDelMinuto(new Date('2026-11-29T15:03:00Z'));
+assert.deepEqual(par.codigos, ['TUNEL', 'TERMOKING']);
+assert.deepEqual(impar.codigos, ['STARCOOL2', 'STARCOOL']);
+assert.ok(par.indices.every((i) => i >= 0));
+assert.ok(impar.indices.every((i) => i >= 0));
+assert.equal(par.par, true);
+assert.equal(impar.par, false);
 
 console.log('telemetry-view ok');

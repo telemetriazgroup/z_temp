@@ -197,8 +197,25 @@ async function fetchSource(source, { timeoutMs = 50_000 } = {}) {
  * no descarta lo que los demás ya respondieron.
  * No escribe en base; eso lo hace la sincronización programada.
  */
-/** Un origen por minuto; los cuatro quedan al día cada 4 minutos. */
+/** Un grupo por minuto. El otro grupo espera al minuto siguiente. */
 export const MS_ENTRE_ORIGENES = 60_000;
+/** Cada origen se consulta en su minuto, así que vuelve cada 2 minutos. */
+export const MS_CICLO_ORIGEN = 120_000;
+
+/**
+ * Minuto par: Túnel y luego TermoKing.
+ * Minuto impar: StarCool 2 y luego StarCool.
+ * Van en serie dentro del minuto para no cruzar las dos consultas.
+ */
+export function grupoDelMinuto(date = new Date()) {
+  const par = date.getMinutes() % 2 === 0;
+  const codigos = par ? ['TUNEL', 'TERMOKING'] : ['STARCOOL2', 'STARCOOL'];
+  return {
+    par,
+    codigos,
+    indices: codigos.map((codigo) => SOURCES.findIndex((s) => s.codigo === codigo)),
+  };
+}
 
 export function telemetrySourceCount() {
   return SOURCES.length;
