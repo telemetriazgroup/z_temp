@@ -411,11 +411,15 @@ function filaParaTabla(row) {
   };
 }
 
-export function columnasDeTabla(codigo, filas) {
-  const extras = esTermokingOTunel(codigo)
-    ? COLUMNAS_EXTRA.filter((col) => filas.some((fila) => celdaTablaAlerta(col.key, fila[col.key]) !== '—'))
-    : [];
-  return [...COLUMNAS_TABLA, ...extras];
+function filaTieneLectura(fila) {
+  return ['temp_supply_1', 'return_air', 'evaporation_coil', 'ambient_air', 'set_point'].some(
+    (key) => celdaTablaAlerta(key, fila?.[key]) !== '—'
+  );
+}
+
+/** Túnel y Thermoking llevan todas las columnas, con o sin lectura. StarCool solo las de temperatura. */
+export function columnasDeTabla(codigo) {
+  return esTermokingOTunel(codigo) ? [...COLUMNAS_TABLA, ...COLUMNAS_EXTRA] : [...COLUMNAS_TABLA];
 }
 
 function horaTabla(iso) {
@@ -467,28 +471,26 @@ function svgTablaDatos(filas, columnas, titulo, subtitulo) {
 </svg>`;
 }
 
-/** Arma la tabla sin consultar la base. Como máximo 30 lecturas y 5 horas. */
+/** Arma la tabla sin consultar la base. 20 lecturas, una cada 10 minutos, del historial que exista. */
 export function armarTablaAlerta(filas, codigo, nombre) {
-  const recientes = puntosCada10Min(filas, 30);
-  if (!recientes.length) return null;
-  const tope = new Date(recientes[0].at).getTime() - 5 * 3600000;
-  const elegidos = recientes.filter((p) => new Date(p.at).getTime() >= tope - 30000);
+  const validas = filas.filter(filaTieneLectura);
+  const elegidos = puntosCada10Min(validas.length ? validas : filas, 20);
   if (!elegidos.length) return null;
-  const columnas = columnasDeTabla(codigo, elegidos);
+  const columnas = columnasDeTabla(codigo);
   const desde = fechaCorta(elegidos[elegidos.length - 1].at);
   const hasta = fechaCorta(elegidos[0].at);
-  const subtitulo = `Del ${desde} al ${hasta} · una lectura cada 10 min · últimas 5 h`;
+  const subtitulo = `Del ${desde} al ${hasta} · una lectura cada 10 min`;
   const svg = svgTablaDatos(elegidos, columnas, `Datos del equipo · ${nombre}`, subtitulo);
-  const texto = `Datos del equipo *${nombre}*.\nDel ${desde} al ${hasta}. Una lectura cada 10 minutos. Cubre como máximo las últimas 5 horas.`;
+  const texto = `Datos del equipo *${nombre}*.\nDel ${desde} al ${hasta}. Una lectura cada 10 minutos.`;
   return { svg, texto, columnas, desde, hasta, filas: elegidos };
 }
 
 /**
- * Foto de los últimos 30 datos, uno cada 10 minutos (5 h como máximo).
+ * Foto de 20 datos, uno cada 10 minutos, tomada del historial que exista.
  * Solo se envía si el equipo está fuera de rango o apagado.
  */
 export async function imagenDatosRelevantes(e) {
-  const { filas } = await filasHistorial(e, 6);
+  const { filas } = await filasHistorial(e, 24);
   const puntos = filas.map(filaParaTabla).filter((p) => p.at);
   const tabla = armarTablaAlerta(puntos, e.codigo, etiqueta(e));
   if (!tabla) return null;

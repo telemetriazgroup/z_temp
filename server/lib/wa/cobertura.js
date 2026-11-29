@@ -58,7 +58,7 @@ export function decisionDeAlerta({ condicion, horas, umbral, enVentana, yaEnviad
     return {
       enviar: false,
       pronto: false,
-      motivo: 'Ya se avisó en esta hora. Si sigue igual, el siguiente aviso es en la hora siguiente.',
+      motivo: 'Ya se avisó este episodio. No se repite hasta que el equipo vuelva a rango y pase al menos una hora.',
     };
   }
   return {

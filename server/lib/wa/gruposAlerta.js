@@ -83,6 +83,45 @@ function slotHorario(now) {
   return `${g('year')}-${g('month')}-${g('day')}|${g('hour')}`;
 }
 
+const ESPERA_ENTRE_ALERTAS_MS = 60 * 60 * 1000;
+
+function marcaEnvio(previo) {
+  if (!previo || typeof previo !== 'object') return null;
+  const at = new Date(previo.at).getTime();
+  return Number.isFinite(at) ? { ...previo, ms: at } : null;
+}
+
+/** Una alerta por episodio. Otra del mismo equipo espera al menos una hora y a que el evento haya cerrado. */
+export function puedeAvisarDeNuevo(previo, now = new Date()) {
+  if (previo == null || previo === '') return true;
+  if (typeof previo === 'string') return false;
+  const marca = marcaEnvio(previo);
+  if (!marca) return false;
+  if (marca.abierto !== false) return false;
+  return now.getTime() - marca.ms >= ESPERA_ENTRE_ALERTAS_MS;
+}
+
+function cerrarEnviosDe(avisos, rowKey, now) {
+  if (!avisos.enviados) return false;
+  let cambio = false;
+  const aguja = `|${rowKey}|`;
+  for (const clave of Object.keys(avisos.enviados)) {
+    if (!clave.includes(aguja)) continue;
+    const previo = avisos.enviados[clave];
+    if (typeof previo === 'string') {
+      avisos.enviados[clave] = { at: now.toISOString(), abierto: false };
+      cambio = true;
+      continue;
+    }
+    if (previo && previo.abierto !== false) {
+      previo.abierto = false;
+      if (!previo.at) previo.at = now.toISOString();
+      cambio = true;
+    }
+  }
+  return cambio;
+}
+
 function umbralHoras(value, defecto) {
   const n = Number(value);
   if (!Number.isFinite(n)) return defecto;
@@ -606,7 +645,6 @@ export async function evaluarAvisosGrupoWhatsapp(dispositivos, now = new Date())
   const porImei = new Map(dispositivos.filter((d) => d?.imei).map((d) => [String(d.imei), d]));
   const avisos = leerAvisos();
   const episodes = readJson('state.json', {}).episodes || {};
-  const slot = slotHorario(now);
   let cambio = false;
   const vistos = new Set();
 
@@ -623,6 +661,7 @@ export async function evaluarAvisosGrupoWhatsapp(dispositivos, now = new Date())
       vistos.add(claveEp);
       const condicion = condicionDe(dispositivo, now);
       if (!condicion) {
+        if (cerrarEnviosDe(avisos, rowKey, now)) cambio = true;
         if (avisos.episodios[claveEp] || avisos.graves?.[rowKey] || avisos.abiertos?.[rowKey]) {
           const kindPrevio = avisos.abiertos?.[rowKey] || avisos.episodios[claveEp]?.kind;
           delete avisos.episodios[claveEp];
@@ -662,15 +701,33 @@ export async function evaluarAvisosGrupoWhatsapp(dispositivos, now = new Date())
         }
       }
       if (alertaSuspendida(rowKey)) continue;
-      if (!enVentanaDeGrupo(cfg, now) || !(Number(horas) >= umbralDe(cfg, condicion.kind))) continue;
+      const umbral = umbralDe(cfg, condicion.kind);
+      if (!enVentanaDeGrupo(cfg, now) || !(Number(horas) >= umbral)) continue;
       const claveEnvio = `${cfg.jid}|${rowKey}|${condicion.kind}`;
-      if (avisos.enviados[claveEnvio] === slot) continue;
-      avisos.enviados[claveEnvio] = slot;
-      cambio = true;
-      const fase = faseDeHoras(horas);
+      if (!puedeAvisarDeNuevo(avisos.enviados[claveEnvio], now)) continue;
       const equipo = equipoParaGrafica(dispositivo, indice);
       const nombre = nombreVisible(equipo.nombre);
-      const relatoBase = (await relatoParaGrupo(equipo, { alertaAutomatica: true }).catch(() => ({ texto: '' }))).texto
+      const verificado = await relatoParaGrupo(equipo, { alertaAutomatica: true }).catch(() => ({ texto: '' }));
+      const horasReales = Number(verificado.horasEvento);
+      const eventoOk = verificado.kindEvento === condicion.kind && Number.isFinite(horasReales) && horasReales >= umbral;
+      if (!eventoOk) {
+        if (verificado.desdeEvento && condicion.kind !== 'fuera_linea') {
+          avisos.episodios[claveEp] = { kind: condicion.kind, since: verificado.desdeEvento };
+          cambio = true;
+        }
+        continue;
+      }
+      since = verificado.desdeEvento || since;
+      horas = horasReales;
+      avisos.enviados[claveEnvio] = {
+        at: now.toISOString(),
+        abierto: true,
+        since,
+        horas,
+      };
+      cambio = true;
+      const fase = faseDeHoras(horas);
+      const relatoBase = verificado.texto
         || (condicion.kind === 'fuera_linea' ? textoCoberturaInestable(since, now) : '');
       const extra = textoFase(fase);
       const relato = conOperacionesCliente(extra ? `${relatoBase}\n${extra}` : relatoBase);
@@ -790,7 +847,6 @@ export async function auditarAlertasGrupo(now = new Date()) {
   const indice = indiceNombres();
   const avisos = leerAvisos();
   const episodes = readJson('state.json', {}).episodes || {};
-  const slot = slotHorario(now);
   const tel = String(leerAjustesWa().telefonoDesarrollo || '').trim();
   const filas = [];
   for (const cfg of leerTodo()) {
@@ -815,7 +871,9 @@ export async function auditarAlertasGrupo(now = new Date()) {
         horas,
         umbral: umbral ?? 0,
         enVentana: enVentanaDeGrupo(cfg, now),
-        yaEnviado: condicion ? avisos.enviados?.[`${cfg.jid}|${rowKey}|${condicion.kind}`] === slot : false,
+        yaEnviado: condicion
+          ? !puedeAvisarDeNuevo(avisos.enviados?.[`${cfg.jid}|${rowKey}|${condicion.kind}`], now)
+          : false,
         suspendida: alertaSuspendida(rowKey),
       });
       filas.push({
@@ -903,9 +961,13 @@ export async function enviarAlertaGrupoManual({ jid, rowKey }) {
     }
   }
   const avisos = leerAvisos();
-  const slot = slotHorario(now);
   if (!avisos.enviados) avisos.enviados = {};
-  avisos.enviados[`${cfg.jid}|${rowKey}|${condicion.kind}`] = slot;
+  avisos.enviados[`${cfg.jid}|${rowKey}|${condicion.kind}`] = {
+    at: now.toISOString(),
+    abierto: true,
+    since: since || null,
+    horas: horas ?? null,
+  };
   if (condicion.kind === 'fuera_linea') {
     avisarCoberturaAlDesarrollo({ avisos, imei: dispositivo.imei, nombre, grupo: cfg.nombre, since, now });
   }

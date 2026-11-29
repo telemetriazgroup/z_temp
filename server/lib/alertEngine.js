@@ -264,16 +264,7 @@ function startEpisode(state, rowKey, since, meta = {}) {
 export function ensureDailySentUmbrales(episode, now, horasEnDia = null) {
   if (!Array.isArray(episode.sentUmbrales)) episode.sentUmbrales = [];
   const hoy = todayKey(now);
-  const maxSent = episode.sentUmbrales.reduce((m, u) => Math.max(m, Number(u) || 0), 0);
-  const horas = Number(horasEnDia);
-  const listaDeOtroDia = episode.cicloDia
-    ? episode.cicloDia !== hoy
-    : Number.isFinite(horas) && maxSent >= horas + 1;
-  if (listaDeOtroDia) {
-    episode.sentUmbrales = [];
-    delete episode.umbralActualNoAntes;
-  }
-  if (episode.cicloDia || Number.isFinite(horas)) episode.cicloDia = hoy;
+  if (episode.cicloDia || Number.isFinite(Number(horasEnDia))) episode.cicloDia = hoy;
   episode.sentUmbralesDay = hoy;
   return episode.sentUmbrales;
 }
@@ -596,35 +587,21 @@ const ESPERA_UMBRAL_ACTUAL_MS = 10 * 60 * 1000;
  */
 export function planUmbralAviso(umbrales, horasTranscurridas, sentUmbrales, now, episode) {
   const sent = new Set(Array.isArray(sentUmbrales) ? sentUmbrales : []);
+  if (episode?.avisado === true || sent.size > 0) {
+    return { enviar: null, caducar: [], esperaHasta: null, diferirActual: false, actual: null };
+  }
   const pendientes = [...umbrales]
     .filter((u) => horasTranscurridas >= u && !sent.has(u))
     .sort((a, b) => a - b);
-  const hold = episode?.umbralActualNoAntes
-    ? new Date(episode.umbralActualNoAntes).getTime()
-    : 0;
   if (pendientes.length === 0) {
     return { enviar: null, caducar: [], esperaHasta: null, diferirActual: false, actual: null };
   }
-  if (pendientes.length === 1) {
-    const actual = pendientes[0];
-    if (Number.isFinite(hold) && hold > now.getTime()) {
-      return {
-        enviar: null,
-        caducar: [],
-        esperaHasta: episode.umbralActualNoAntes,
-        diferirActual: false,
-        actual,
-      };
-    }
-    return { enviar: actual, caducar: [], esperaHasta: null, diferirActual: false, actual };
-  }
   const actual = pendientes[pendientes.length - 1];
-  const anterior = pendientes[pendientes.length - 2];
   return {
-    enviar: anterior,
-    caducar: pendientes.filter((u) => u < anterior),
+    enviar: actual,
+    caducar: pendientes.filter((u) => u < actual),
     esperaHasta: null,
-    diferirActual: true,
+    diferirActual: false,
     actual,
   };
 }
@@ -638,11 +615,8 @@ function caducarUmbrales(episode, caducar) {
   episode.sentUmbrales.sort((a, b) => a - b);
 }
 
-function cerrarEsperaUmbral(episode, plan, now) {
-  if (plan?.diferirActual) {
-    episode.umbralActualNoAntes = new Date(now.getTime() + ESPERA_UMBRAL_ACTUAL_MS).toISOString();
-    return;
-  }
+function cerrarEsperaUmbral(episode, plan) {
+  if (plan?.enviar != null) episode.avisado = true;
   delete episode.umbralActualNoAntes;
 }
 

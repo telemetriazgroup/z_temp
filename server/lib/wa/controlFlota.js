@@ -186,14 +186,17 @@ export async function sincronizarControlWhatsapp({
     }
     const horas = Math.round(((ahora - new Date(pref.since).getTime()) / 3600000) * 10) / 10;
     const ya = new Set(pref.enviados || []);
-    const nuevos = umbrales.filter((u) => horas >= u && !ya.has(u));
+    if (ya.size > 0) continue;
+    const ultimo = new Date(pref.ultimoAviso || 0).getTime();
+    if (Number.isFinite(ultimo) && ahora - ultimo < 60 * 60 * 1000) continue;
+    const nuevos = umbrales.filter((u) => horas >= u);
     if (!nuevos.length) continue;
-    const cual = nuevos.includes(1) ? '1 hora' : '30 minutos';
     await avisar(
       pref.username,
-      `*${equipo}*\nFuera de rango desde ${formatDateTimeTz(pref.since)}.\nLleva ${horas} h. Aviso de ${cual}.\nRango normal: ${banda.texto}.`
+      `*${equipo}*\nFuera de rango desde ${formatDateTimeTz(pref.since)}.\nLleva ${horas} h.\nRango normal: ${banda.texto}.`
     );
-    pref.enviados = [...ya, ...nuevos];
+    pref.enviados = umbrales.slice();
+    pref.ultimoAviso = new Date(ahora).toISOString();
     cambio = true;
   }
   if (cambio) writeJson(FILE, all);

@@ -334,15 +334,26 @@ export function normalizarRespuestaHistorial(json) {
   return { datos: [], total_datos: 0 };
 }
 
+const cacheHistorial = new Map();
+const CACHE_HISTORIAL_MS = 3 * 60 * 1000;
+
 export async function fetchHistorialUltimasHoras(
   codigo,
   imei,
   horas = HISTORICAL_WINDOW_HOURS,
   referencia = new Date()
 ) {
-  const fechaFinal = referencia;
-  const fechaInicial = new Date(referencia.getTime() - horas * MS_HORA);
-  return fetchHistorialRango(codigo, imei, fechaInicial, fechaFinal);
+  const fechaFinal = referencia instanceof Date ? referencia : new Date(referencia);
+  const ancla = fechaFinal.getTime();
+  const minuto = Number.isFinite(ancla) ? Math.round(ancla / 60000) : 0;
+  const clave = `${codigo}|${imei}|${horas}|${minuto}`;
+  const previo = cacheHistorial.get(clave);
+  if (previo && Date.now() - previo.at < CACHE_HISTORIAL_MS) return previo.data;
+  const fechaInicial = new Date(fechaFinal.getTime() - horas * MS_HORA);
+  const data = await fetchHistorialRango(codigo, imei, fechaInicial, fechaFinal);
+  cacheHistorial.set(clave, { at: Date.now(), data });
+  if (cacheHistorial.size > 400) cacheHistorial.delete(cacheHistorial.keys().next().value);
+  return data;
 }
 
 /** Timestamp ms de un registro de historial (`created_at` | `fecha`). */

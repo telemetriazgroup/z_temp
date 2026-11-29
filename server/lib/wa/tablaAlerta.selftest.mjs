@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { armarTablaAlerta, celdaTablaAlerta, columnasDeTabla, puntosCada10Min } from './consultaEquipo.js';
 import { narrarEstadoGrupo, redactarRelatoGrupo } from './analisisChat.js';
+import { planUmbralAviso } from '../alertEngine.js';
+import { puedeAvisarDeNuevo } from './gruposAlerta.js';
 
 assert.equal(celdaTablaAlerta('evaporation_coil', 120), '—');
 assert.equal(celdaTablaAlerta('evaporation_coil', -80), '—');
@@ -54,27 +56,49 @@ assert.deepEqual(star.map((c) => c.key), [
 
 const tunel = columnasDeTabla('TUNEL', treinta);
 const keys = tunel.map((c) => c.key);
-assert.ok(keys.includes('compress_coil_1'));
-assert.ok(keys.includes('cargo_2_temp'));
-assert.ok(keys.includes('line_voltage'));
-assert.ok(keys.includes('line_frequency'));
-assert.ok(keys.includes('consumption_ph_1'));
-assert.ok(keys.includes('consumption_ph_2'));
-assert.equal(keys.includes('cargo_1_temp'), false);
-assert.equal(keys.includes('relative_humidity'), false);
-assert.equal(keys.includes('consumption_ph_3'), false);
+for (const key of [
+  'compress_coil_1',
+  'cargo_1_temp',
+  'cargo_2_temp',
+  'cargo_3_temp',
+  'cargo_4_temp',
+  'line_voltage',
+  'line_frequency',
+  'consumption_ph_1',
+  'consumption_ph_2',
+  'consumption_ph_3',
+  'relative_humidity',
+]) {
+  assert.ok(keys.includes(key), key);
+}
 
 const tabla = armarTablaAlerta(finos, 'TUNEL', 'ZGRU6711030 4G DONOFRIO PVE ICA');
-assert.equal(tabla.filas.length, 30);
+assert.equal(tabla.filas.length, 20);
 assert.match(tabla.texto, /Datos del equipo/);
 assert.match(tabla.texto, /2026-11-28/);
-assert.match(tabla.texto, /últimas 5 horas/);
+assert.equal(tabla.texto.includes('últimas 5 horas'), false);
+assert.equal(tabla.texto.includes('Cubre como máximo'), false);
 assert.match(tabla.svg, /Suministro/);
 assert.match(tabla.svg, /Set temp/);
 assert.match(tabla.svg, /Compresor/);
-assert.match(tabla.svg, /USDA 2/);
-assert.doesNotMatch(tabla.svg, /USDA 1/);
+assert.match(tabla.svg, /USDA 1/);
+assert.match(tabla.svg, /Humedad/);
 assert.match(tabla.svg, />—</);
+
+const viejos = [];
+for (let i = 0; i < 20; i += 1) {
+  viejos.push({
+    at: new Date(base - (8 * 3600000 + i * 10 * 60 * 1000)).toISOString(),
+    temp_supply_1: -20,
+    return_air: -19,
+    set_point: -18,
+  });
+}
+const lejos = armarTablaAlerta(viejos, 'STARCOOL', 'ZGRU viejo');
+assert.equal(lejos.filas.length, 20);
+const spanH = (new Date(lejos.filas[0].at).getTime() - new Date(lejos.filas[lejos.filas.length - 1].at).getTime()) / 3600000;
+assert.ok(spanH > 2);
+assert.equal(lejos.columnas.some((c) => c.key === 'compress_coil_1'), false);
 
 const normal = narrarEstadoGrupo({ energia: 1 }, new Date('2026-11-28T17:20:00Z'));
 const auto = redactarRelatoGrupo(normal, { alertaAutomatica: true });
@@ -99,9 +123,11 @@ const sin = redactarRelatoGrupo(normal, {
   now: new Date('2026-11-28T17:20:00Z'),
 });
 assert.match(sin, /sin cobertura/i);
+assert.match(sin, /Gráfica de 12 horas/);
 assert.equal(sin.includes('todo está normal'), false);
 assert.equal(sin.includes('encendido'), false);
-assert.match(sin, /no hay otra observación/);
+assert.equal(sin.includes('no hay otra observación'), false);
+assert.equal(sin.includes('Observaciones'), false);
 
 const sinObs = redactarRelatoGrupo(fuera, {
   sinCobertura: true,
@@ -113,5 +139,20 @@ assert.match(sinObs, /Observaciones/);
 assert.match(sinObs, /fuera de rango/);
 assert.equal(sinObs.includes('encendido'), false);
 assert.equal(sinObs.includes('todo está normal'), false);
+
+const ahora = new Date('2026-11-28T21:00:00Z');
+const umbrales = [2, 3, 4, 5, 6];
+const primero = planUmbralAviso(umbrales, 6, [], ahora, {});
+assert.equal(primero.enviar, 6);
+assert.deepEqual(primero.caducar, [2, 3, 4, 5]);
+assert.equal(primero.diferirActual, false);
+const seguido = planUmbralAviso(umbrales, 7, [2, 3, 4, 5, 6], ahora, { avisado: true });
+assert.equal(seguido.enviar, null);
+
+const ahoraMs = new Date('2026-11-28T21:00:00Z');
+assert.equal(puedeAvisarDeNuevo(null, ahoraMs), true);
+assert.equal(puedeAvisarDeNuevo({ at: new Date(ahoraMs.getTime() - 10 * 60 * 1000).toISOString(), abierto: true }, ahoraMs), false);
+assert.equal(puedeAvisarDeNuevo({ at: new Date(ahoraMs.getTime() - 30 * 60 * 1000).toISOString(), abierto: false }, ahoraMs), false);
+assert.equal(puedeAvisarDeNuevo({ at: new Date(ahoraMs.getTime() - 70 * 60 * 1000).toISOString(), abierto: false }, ahoraMs), true);
 
 console.log('tabla-alerta ok');

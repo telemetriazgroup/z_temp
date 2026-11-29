@@ -340,10 +340,8 @@ function quitarEstadoEncendido(texto) {
 function textoSinCobertura(since, narrado, now) {
   const cuando = since ? ` desde ${horaConversada(since, now)}` : '';
   const obs = quitarEstadoEncendido(narrado?.texto);
-  const cola = obs
-    ? `Observaciones en las horas que sí transmitió: ${obs}`
-    : 'En las horas que sí transmitió no hay otra observación.';
-  return `Está sin cobertura${cuando}. La gráfica muestra las últimas 12 horas que el equipo sí transmitió, no la hora actual.\n${cola}`;
+  const base = `Está sin cobertura${cuando}. Gráfica de 12 horas.`;
+  return obs ? `${base}\nObservaciones: ${obs}` : base;
 }
 
 export async function relatoParaGrupo(e, opts = {}) {
@@ -356,10 +354,13 @@ export async function relatoParaGrupo(e, opts = {}) {
       return {
         hayNovedad: true,
         coberturaInestable: true,
+        kindEvento: 'fuera_linea',
+        desdeEvento: cobertura.since,
+        horasEvento: cobertura.horas,
         texto: textoSinCobertura(cobertura.since, { texto: '' }, new Date()),
       };
     }
-    return narrarEstadoGrupo({ sinLecturas: true });
+    return { ...narrarEstadoGrupo({ sinLecturas: true }), kindEvento: null, desdeEvento: null, horasEvento: null };
   }
   const ahora = new Date();
   let fuera = computeOutOfRangeIntervals(filas, banda.opts, ahora, rowEnRangoTemperaturaParaAlerta);
@@ -414,18 +415,39 @@ export async function relatoParaGrupo(e, opts = {}) {
   }
   const horasMuestra = ultimaMs == null ? null : (ahora.getTime() - ultimaMs) / 3600000;
   const sinCobertura = cobertura.inestable || (horasMuestra != null && horasMuestra > 2);
+  const horasDe = (iso) => {
+    const ms = new Date(iso).getTime();
+    return Number.isFinite(ms) ? (ahora.getTime() - ms) / 3600000 : null;
+  };
+  let kindEvento = null;
+  let desdeEvento = null;
+  let horasEvento = null;
   if (sinCobertura) {
-    const since = cobertura.since || (ultimaMs ? new Date(ultimaMs).toISOString() : null);
+    desdeEvento = cobertura.since || (ultimaMs ? new Date(ultimaMs).toISOString() : null);
+    kindEvento = 'fuera_linea';
+    horasEvento = cobertura.horas != null ? cobertura.horas : horasMuestra;
+  } else if (apagado?.since) {
+    kindEvento = 'apagado';
+    desdeEvento = apagado.since;
+    horasEvento = horasDe(apagado.since);
+  } else if (fueraDesde) {
+    kindEvento = 'fuera_rango';
+    desdeEvento = fueraDesde;
+    horasEvento = horasDe(fueraDesde);
+  }
+  const marca = { kindEvento, desdeEvento, horasEvento };
+  if (sinCobertura) {
     return {
       hayNovedad: true,
       coberturaInestable: true,
-      texto: redactarRelatoGrupo(narrado, { sinCobertura: true, since, now: ahora }),
+      ...marca,
+      texto: redactarRelatoGrupo(narrado, { sinCobertura: true, since: desdeEvento, now: ahora }),
     };
   }
   if (opts.alertaAutomatica) {
-    return { ...narrado, texto: redactarRelatoGrupo(narrado, { alertaAutomatica: true, now: ahora }) };
+    return { ...narrado, ...marca, texto: redactarRelatoGrupo(narrado, { alertaAutomatica: true, now: ahora }) };
   }
-  return narrado;
+  return { ...narrado, ...marca };
 }
 
 /** Texto que sale en el grupo: sin “está encendido” en la alerta automática, y sin “todo está normal” si no hay cobertura. */
