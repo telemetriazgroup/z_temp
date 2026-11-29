@@ -239,6 +239,18 @@ export interface UltimoDatoDispositivo {
   longitud: number | null;
   latitud: number | null;
   set_point: number | null;
+  /** Mismos nombres que el histórico oficial. Llegan en ultimo_dato con view=full. */
+  ambient_air?: number | null;
+  relative_humidity?: number | null;
+  line_voltage?: number | null;
+  line_frequency?: number | null;
+  consumption_ph_1?: number | null;
+  consumption_ph_2?: number | null;
+  consumption_ph_3?: number | null;
+  battery_voltage?: number | null;
+  alarm_present?: number | null;
+  modelo?: string | null;
+  codigo_unidad?: string | null;
 }
 
 export interface Historico3hGuardado {

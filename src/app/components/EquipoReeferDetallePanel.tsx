@@ -32,7 +32,7 @@ function DatoGrid({ items }: { items: { id: string; label: string; value: string
 
 export function EquipoReeferDetallePanel({ dispositivo }: Props) {
   const [abierto, setAbierto] = useState(false);
-  const { principal, sensores, meta } = useMemo(
+  const { principal, sensores, electrico, meta } = useMemo(
     () => buildReeferDetalleItems(dispositivo),
     [dispositivo]
   );
@@ -82,6 +82,12 @@ export function EquipoReeferDetallePanel({ dispositivo }: Props) {
                 Sensores de carga
               </h3>
               <DatoGrid items={sensores} />
+            </div>
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">
+                Ambiente y eléctrico
+              </h3>
+              <DatoGrid items={electrico} />
             </div>
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">

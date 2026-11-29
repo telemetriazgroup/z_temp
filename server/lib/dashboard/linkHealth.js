@@ -1,5 +1,24 @@
 import { query } from '../db.js';
 
+/** El general ya publica online/wait/offline en data.resumen. Solo se cuentan los equipos si ese resumen no vino. */
+function conteosDelEnlace(link, dispositivos) {
+  const resumen = link?.resumen;
+  if (
+    resumen &&
+    Number.isFinite(resumen.online) &&
+    Number.isFinite(resumen.wait) &&
+    Number.isFinite(resumen.offline)
+  ) {
+    return {
+      online: resumen.online,
+      wait: resumen.wait,
+      offline: resumen.offline,
+      total: Number.isFinite(resumen.total) ? resumen.total : dispositivos.length,
+    };
+  }
+  return countByConexion(dispositivos);
+}
+
 function countByConexion(dispositivos) {
   let online = 0;
   let wait = 0;
@@ -40,7 +59,7 @@ export async function recordLinkProbes(links) {
 
   for (const link of links) {
     const dispositivos = link.ok ? link.dispositivos ?? [] : [];
-    const counts = countByConexion(dispositivos);
+    const counts = conteosDelEnlace(link, dispositivos);
     const sample = {
       devices: sampleFromDevices(dispositivos),
       counts,

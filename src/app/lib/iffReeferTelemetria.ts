@@ -24,6 +24,13 @@ function fmtPct(v: number | null | undefined): string {
   return `${v} %`;
 }
 
+function fmtMedida(v: number | null | undefined, unidad: string): string {
+  if (v == null || Number.isNaN(Number(v))) return '—';
+  const n = Number(v);
+  const texto = Number.isInteger(n) ? String(n) : String(Math.round(n * 10) / 10);
+  return `${texto} ${unidad}`;
+}
+
 /** Tarjetas resumidas de estatus reefer (sin etileno / CO₂ — no es madurador). */
 export function buildReeferEstatusCards(d: DispositivoUltimoEstado): ReeferDatoItem[] {
   const ud = d.ultimo_dato;
@@ -71,7 +78,12 @@ export function buildReeferEstatusCards(d: DispositivoUltimoEstado): ReeferDatoI
 /** Detalle ampliado de telemetría reefer recibida del equipo. */
 export function buildReeferDetalleItems(
   d: DispositivoUltimoEstado
-): { principal: ReeferDatoItem[]; sensores: ReeferDatoItem[]; meta: ReeferDatoItem[] } {
+): {
+  principal: ReeferDatoItem[];
+  sensores: ReeferDatoItem[];
+  electrico: ReeferDatoItem[];
+  meta: ReeferDatoItem[];
+} {
   const ud = d.ultimo_dato;
 
   const principal: ReeferDatoItem[] = [
@@ -95,6 +107,22 @@ export function buildReeferDetalleItems(
     { id: 'cargo_2_temp', label: 'Sensor carga 2', value: fmtTemp(ud.cargo_2_temp) },
     { id: 'cargo_3_temp', label: 'Sensor carga 3', value: fmtTemp(ud.cargo_3_temp) },
     { id: 'cargo_4_temp', label: 'Sensor carga 4', value: fmtTemp(ud.cargo_4_temp) },
+  ];
+
+  const electrico: ReeferDatoItem[] = [
+    { id: 'ambient_air', label: 'Ambiente', value: fmtTemp(ud.ambient_air) },
+    { id: 'relative_humidity', label: 'Humedad', value: fmtPct(ud.relative_humidity) },
+    { id: 'line_voltage', label: 'Voltaje', value: fmtMedida(ud.line_voltage, 'V') },
+    { id: 'line_frequency', label: 'Frecuencia', value: fmtMedida(ud.line_frequency, 'Hz') },
+    { id: 'consumption_ph_1', label: 'Fase 1', value: fmtMedida(ud.consumption_ph_1, 'A') },
+    { id: 'consumption_ph_2', label: 'Fase 2', value: fmtMedida(ud.consumption_ph_2, 'A') },
+    { id: 'consumption_ph_3', label: 'Fase 3', value: fmtMedida(ud.consumption_ph_3, 'A') },
+    { id: 'battery_voltage', label: 'Batería', value: fmtMedida(ud.battery_voltage, 'V') },
+    {
+      id: 'alarm_present',
+      label: 'Alarma presente',
+      value: ud.alarm_present == null || Number.isNaN(Number(ud.alarm_present)) ? '—' : String(ud.alarm_present),
+    },
   ];
 
   const meta: ReeferDatoItem[] = [
@@ -133,7 +161,12 @@ export function buildReeferDetalleItems(
     },
   ];
 
-  return { principal, sensores, meta };
+  if (ud.modelo) meta.push({ id: 'modelo', label: 'Modelo', value: String(ud.modelo) });
+  if (ud.codigo_unidad) {
+    meta.push({ id: 'codigo_unidad', label: 'Código de unidad', value: String(ud.codigo_unidad) });
+  }
+
+  return { principal, sensores, electrico, meta };
 }
 
 function formatFechaEquipo(

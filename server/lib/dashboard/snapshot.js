@@ -12,7 +12,6 @@ import {
   countCurrentDevices,
   getSyncState,
   loadCurrentDispositivos,
-  archivarHistorico3hAusentesEnBackground,
   markSourceDevicesAbsent,
   saveSyncState,
   upsertCurrentDevices,
@@ -231,8 +230,6 @@ async function persistirEnlaces(links, { trigger, startedAt, guardarFlota, conse
       seenAt
     );
   }
-
-  archivarHistorico3hAusentesEnBackground();
 
   try {
     await recordLinkProbes(links);
