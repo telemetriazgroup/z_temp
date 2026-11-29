@@ -253,39 +253,47 @@ export async function lecturasDesde({ codigo, imei, after }) {
 }
 
 /**
- * Pide a la API solo lo posterior a la última lectura guardada y lo deja en la base.
- * Devuelve únicamente las lecturas nuevas.
+ * Completa el hueco en la API y devuelve lo que la pantalla todavía no muestra.
+ * La sincronización ya guarda el último dato completo; si En vivo solo mirara
+ * lo posterior a esa fila, la gráfica no se enteraría hasta recargar.
+ * `after` es la última lectura que la pantalla tiene en este momento.
  */
-export async function lecturasEnVivo({ codigo, imei }) {
+export async function lecturasEnVivo({ codigo, imei, after }) {
   await ensureLecturasSchema();
   const rowKey = `${codigo}-${imei}`;
   const ultima = await ultimaDe(rowKey);
+  const pantalla = after ? new Date(after) : null;
+  const pantallaOk = pantalla && !Number.isNaN(pantalla.getTime()) ? pantalla : null;
   const hasta = new Date();
   const piso = new Date(hasta.getTime() - H24);
-  const desde = ultima
-    ? new Date(Math.max(ultima.getTime(), piso.getTime()))
+  const ancla = ultima ?? pantallaOk;
+  const desde = ancla
+    ? new Date(Math.max(ancla.getTime(), piso.getTime()))
     : new Date(hasta.getTime() - H12);
-  let filas = [];
   try {
-    filas = await traerYGuardar(codigo, imei, desde, hasta);
+    await traerYGuardar(codigo, imei, desde, hasta);
   } catch (e) {
     const err = new Error(e.message || 'La API externa no respondió');
     err.status = 502;
     throw err;
   }
-  const corte = ultima ? ultima.getTime() : 0;
-  const nuevas = filas
-    .filter((f) => new Date(f.lectura_at).getTime() > corte)
-    .sort((a, b) => new Date(a.lectura_at) - new Date(b.lectura_at));
-  const datos = nuevas.map((f) => ({
-    ...f.payload,
-    created_at: f.lectura_at,
-    fecha: f.payload?.fecha ?? f.payload?.created_at ?? f.lectura_at,
-  }));
-  return respuesta(datos, {
-    ultima: nuevas.at(-1)?.lectura_at ?? ultima?.toISOString() ?? null,
-    fuente: 'api',
-  });
+  const datos = pantallaOk
+    ? await leerEntre(rowKey, pantallaOk, new Date(hasta.getTime() + 60_000))
+    : await leerPosteriores(rowKey, ultima);
+  const ultimaIso = datos.at(-1)?.created_at ?? ultima?.toISOString() ?? null;
+  return respuesta(datos, { ultima: ultimaIso, fuente: 'api' });
+}
+
+async function leerPosteriores(rowKey, ultima) {
+  if (!ultima) return [];
+  const r = await query(
+    `SELECT payload, lectura_at
+     FROM lectura_reciente
+     WHERE row_key = $1 AND lectura_at > $2
+     ORDER BY lectura_at ASC`,
+    [rowKey, ultima]
+  );
+  return r.rows.map(puntoDesdeFila);
 }
 
 /** Rango dentro de las 24 h locales. Si pide días anteriores, la fuente es la API externa. */

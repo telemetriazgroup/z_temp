@@ -434,7 +434,9 @@ export function createDashboardRouter() {
   });
 
   router.post('/lecturas/en-vivo', async (req, res) => {
-    await conEquipo(req, res, req.body ?? {}, (params) => lecturasEnVivo(params));
+    await conEquipo(req, res, req.body ?? {}, (params) =>
+      lecturasEnVivo({ ...params, after: req.body?.after })
+    );
   });
 
   router.post('/devices/:rowKey/review', async (req, res) => {

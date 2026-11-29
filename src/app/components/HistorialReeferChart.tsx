@@ -7,6 +7,7 @@ import {
   LabelList,
   Line,
   LineChart,
+  ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -36,6 +37,9 @@ interface Props {
   compact?: boolean;
   /** Unidad de display para eje Y1 (ya convertida en data si F). */
   tempUnidad?: TemperaturaUnidad;
+  /** Últimas 12 h: rango normal punteado y sombra de episodios largos. */
+  mostrarRango?: boolean;
+  tramos?: { desde: number; hasta: number; tipo: 'apagado' | 'fuera' }[];
 }
 
 function formatFechaTooltip(ts: number, iana: string): string {
@@ -179,6 +183,8 @@ export function HistorialReeferChart({
   zonaHoraria,
   compact = false,
   tempUnidad = 'C',
+  mostrarRango = false,
+  tramos = [],
 }: Props) {
   const displayIana = resolveDisplayTimeZone(zonaHoraria).iana;
   const disponibles = useMemo(
@@ -380,6 +386,45 @@ export function HistorialReeferChart({
                     }
                   />
                 )}
+                {tramos.map((t) => (
+                  <ReferenceArea
+                    key={`${t.tipo}-${t.desde}`}
+                    x1={t.desde}
+                    x2={t.hasta}
+                    yAxisId="temp"
+                    fill={t.tipo === 'apagado' ? '#cbd5e1' : '#fecaca'}
+                    fillOpacity={t.tipo === 'apagado' ? 0.55 : 0.72}
+                    ifOverflow="hidden"
+                  />
+                ))}
+                {mostrarRango && (
+                  <Line
+                    yAxisId="temp"
+                    type="monotone"
+                    dataKey="bandaBaja"
+                    stroke="#64748b"
+                    strokeWidth={1.4}
+                    strokeDasharray="7 5"
+                    dot={false}
+                    connectNulls={false}
+                    isAnimationActive={false}
+                    legendType="none"
+                  />
+                )}
+                {mostrarRango && (
+                  <Line
+                    yAxisId="temp"
+                    type="monotone"
+                    dataKey="bandaAlta"
+                    stroke="#64748b"
+                    strokeWidth={1.4}
+                    strokeDasharray="7 5"
+                    dot={false}
+                    connectNulls={false}
+                    isAnimationActive={false}
+                    legendType="none"
+                  />
+                )}
                 <Tooltip
                   content={<ReeferTooltip series={activas} iana={displayIana} />}
                 />
@@ -440,6 +485,11 @@ export function HistorialReeferChart({
           <p className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide mb-2 px-1 w-full">
             Series
           </p>
+          {mostrarRango && (
+            <p className="text-[10px] text-muted-foreground px-1 mb-2 w-full leading-snug">
+              Línea punteada: rango normal del set. La sombra marca apagado o fuera de rango de más de 90 min.
+            </p>
+          )}
           {!compact && (
             <div className="flex items-center justify-between gap-1 px-1 mb-1 w-full text-[10px] text-muted-foreground">
               <span>Visible</span>

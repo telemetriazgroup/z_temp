@@ -8,6 +8,9 @@ import {
   fusionarLecturas,
 } from '../api/lecturasLocales';
 import { parseTelemetryTimestampClient } from '../lib/telemetryTimezone';
+import { puntosAlertaGrafica, tramosSombra } from '../lib/sombraGrafica';
+import { fetchDeviceAlertConfigMap } from '../modules/correo/correoServerApi';
+import type { DeviceAlertConfig } from '../modules/correo/types';
 import type {
   BuscarDatosOficialesResponse,
   DatoOficialHistorial,
@@ -186,6 +189,8 @@ export function HistorialOficialDetalle({
   const respuestaRef = useRef(respuesta);
   respuestaRef.current = respuesta;
   const [enVivoCargando, setEnVivoCargando] = useState(false);
+  const [marcarRango, setMarcarRango] = useState(true);
+  const [cfgAlerta, setCfgAlerta] = useState<DeviceAlertConfig | null>(null);
   const [nuevasClaves, setNuevasClaves] = useState<Set<string>>(() => new Set());
   const seguimientoRef = useRef(true);
   const cursorRef = useRef<string | null>(null);
@@ -211,7 +216,7 @@ export function HistorialOficialDetalle({
       desdeIso: string | null,
       hastaIso: string | null,
       ultima: string | null,
-      opts?: { seguir?: boolean; ajustarFechas?: boolean }
+      opts?: { seguir?: boolean; ajustarFechas?: boolean; marcarRango?: boolean }
     ) => {
       const recortados = recortarAcceso(datos);
       setRespuesta({
@@ -243,6 +248,7 @@ export function HistorialOficialDetalle({
       }
       cursorRef.current = ultima ?? hastaIso;
       seguimientoRef.current = opts?.seguir !== false;
+      setMarcarRango(opts?.marcarRango ?? opts?.seguir !== false);
       setPage(1);
     },
     [imei, displayTz.iana, recortarAcceso]
@@ -251,10 +257,12 @@ export function HistorialOficialDetalle({
   const incorporar = useCallback(
     (nuevos: DatoOficialHistorial[], opts?: { irAlInicio?: boolean }) => {
       const actuales = respuestaRef.current?.data.datos ?? [];
-      const { datos, añadidos } = fusionarLecturas(actuales, recortarAcceso(nuevos));
-      if (añadidos.length === 0) return false;
+      const { datos, añadidos, reemplazos } = fusionarLecturas(actuales, recortarAcceso(nuevos));
       const ultimo = datos[datos.length - 1];
-      const hastaIso = ultimo?.created_at ?? ultimo?.fecha ?? null;
+      const hastaIso = ultimo?.created_at ?? ultimo?.fecha ?? cursorRef.current;
+      if (añadidos.length === 0 && reemplazos.length === 0) {
+        return { nuevos: 0, actualizo: false, ultima: hastaIso };
+      }
       setRespuesta({
         code: 200,
         message: 'ok',
@@ -273,11 +281,11 @@ export function HistorialOficialDetalle({
           setHastaStr(dateToDatetimeLocalInTz(hasta, displayTz.iana));
         }
       }
-      if (opts?.irAlInicio) setPage(1);
-      setNuevasClaves(new Set(añadidos));
+      if (opts?.irAlInicio && añadidos.length > 0) setPage(1);
+      setNuevasClaves(new Set([...añadidos, ...reemplazos]));
       if (resalteTimer.current != null) window.clearTimeout(resalteTimer.current);
       resalteTimer.current = window.setTimeout(() => setNuevasClaves(new Set()), 2500);
-      return true;
+      return { nuevos: añadidos.length, actualizo: reemplazos.length > 0, ultima: hastaIso };
     },
     [imei, displayTz.iana, recortarAcceso]
   );
@@ -372,6 +380,7 @@ export function HistorialOficialDetalle({
       setError('La fecha inicial debe ser anterior a la fecha final.');
       return false;
     }
+    setMarcarRango(false);
     const span = ff.getTime() - fi.getTime();
     if (span <= 24 * 60 * 60 * 1000) {
       try {
@@ -381,6 +390,7 @@ export function HistorialOficialDetalle({
           aplicarVentana(local.datos, local.desde ?? fi.toISOString(), local.hasta ?? ff.toISOString(), local.ultima, {
             seguir: ff.getTime() >= Date.now() - 2 * 60 * 1000,
             ajustarFechas: false,
+            marcarRango: false,
           });
           setCargando(false);
           return true;
@@ -440,16 +450,26 @@ export function HistorialOficialDetalle({
     [horaDe]
   );
 
+  const aplicarEnVivo = useCallback(
+    (datos: DatoOficialHistorial[], ultima: string | null, opts?: { irAlInicio?: boolean }) => {
+      const aplicado = incorporar(datos, opts);
+      const hora = aplicado.ultima ?? ultima ?? cursorRef.current;
+      if (aplicado.nuevos > 0) avisarLecturas(aplicado.nuevos, hora);
+      else if (aplicado.actualizo) {
+        toast.message(`Se actualizó el dato de las ${horaDe(hora)}.`, { duration: 5000 });
+      } else avisarLecturas(0, hora);
+      if (ultima) cursorRef.current = ultima;
+    },
+    [incorporar, avisarLecturas, horaDe]
+  );
+
   const pedirEnVivo = useCallback(async () => {
     setEnVivoCargando(true);
     seguimientoRef.current = true;
     try {
-      const res = await fetchLecturasEnVivo(codigo, imei);
+      const res = await fetchLecturasEnVivo(codigo, imei, cursorRef.current);
       setError(null);
-      const cantidad = res.datos.length;
-      if (cantidad > 0) incorporar(res.datos, { irAlInicio: true });
-      if (res.ultima) cursorRef.current = res.ultima;
-      avisarLecturas(cantidad, res.ultima ?? cursorRef.current);
+      aplicarEnVivo(res.datos, res.ultima, { irAlInicio: true });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'No se pudo consultar la API externa', {
         duration: 5000,
@@ -457,7 +477,7 @@ export function HistorialOficialDetalle({
     } finally {
       setEnVivoCargando(false);
     }
-  }, [codigo, imei, incorporar, avisarLecturas]);
+  }, [codigo, imei, aplicarEnVivo]);
 
   const focusRef = useRef(focusRango);
   focusRef.current = focusRango;
@@ -508,6 +528,7 @@ export function HistorialOficialDetalle({
     if (Number.isNaN(fi.getTime()) || Number.isNaN(ff.getTime())) return;
     if (fi.getTime() >= ff.getTime()) return;
     seguimientoRef.current = false;
+    setMarcarRango(false);
 
     const span = ff.getTime() - fi.getTime();
     if (span <= 26 * 60 * 60 * 1000) {
@@ -524,7 +545,7 @@ export function HistorialOficialDetalle({
               local.desde ?? fi.toISOString(),
               local.hasta ?? ff.toISOString(),
               local.ultima,
-              { seguir: false, ajustarFechas: true }
+              { seguir: false, ajustarFechas: true, marcarRango: false }
             );
             setCargando(false);
             return;
@@ -554,11 +575,9 @@ export function HistorialOficialDetalle({
       if (ahora - ultimoAvisoRef.current < 90_000) return;
       ultimoAvisoRef.current = ahora;
       try {
-        const res = await fetchLecturasEnVivo(codigo, imei);
+        const res = await fetchLecturasEnVivo(codigo, imei, cursorRef.current);
         if (stop) return;
-        if (res.datos.length > 0) incorporar(res.datos);
-        if (res.ultima) cursorRef.current = res.ultima;
-        avisarLecturas(res.datos.length, res.ultima ?? cursorRef.current);
+        aplicarEnVivo(res.datos, res.ultima);
       } catch {
         // El siguiente ciclo vuelve a intentar sin tapar la gráfica.
       }
@@ -573,7 +592,7 @@ export function HistorialOficialDetalle({
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', alVolver);
     };
-  }, [codigo, imei, incorporar, avisarLecturas]);
+  }, [codigo, imei, aplicarEnVivo]);
 
   const datosBase: DatoOficialHistorial[] = respuesta?.data.datos ?? [];
   const datosCompletos = useMemo(() => {
@@ -627,6 +646,36 @@ export function HistorialOficialDetalle({
       ),
     [datosCompletos, vistaPrefs.chartKeys, zonaHoraria, tempUnidad]
   );
+
+  const capaAlerta = useMemo(() => {
+    if (!marcarRango) {
+      return { data: chartData, tramos: [] as ReturnType<typeof tramosSombra> };
+    }
+    const puntos = puntosAlertaGrafica(datosCompletos, codigo, cfgAlerta, tempUnidad);
+    const fin = puntos.reduce((m, p) => Math.max(m, p.t), 0);
+    const porTs = new Map(puntos.map((p) => [p.t, p]));
+    return {
+      tramos: tramosSombra(puntos, fin),
+      data: chartData.map((row) => {
+        const p = porTs.get(row.ts);
+        return p ? { ...row, bandaBaja: p.bandaBaja, bandaAlta: p.bandaAlta } : row;
+      }),
+    };
+  }, [marcarRango, chartData, datosCompletos, codigo, cfgAlerta, tempUnidad]);
+
+  useEffect(() => {
+    let vivo = true;
+    void fetchDeviceAlertConfigMap()
+      .then((map) => {
+        if (vivo) setCfgAlerta(map[`${codigo}-${imei}`] ?? null);
+      })
+      .catch(() => {
+        if (vivo) setCfgAlerta(null);
+      });
+    return () => {
+      vivo = false;
+    };
+  }, [codigo, imei]);
 
   const presetLabel =
     vistaPrefs.preset === 'CUSTOM'
@@ -1026,13 +1075,15 @@ export function HistorialOficialDetalle({
                       </p>
                     </div>
                     <HistorialReeferChart
-                      data={chartData}
+                      data={capaAlerta.data}
                       series={chartSeries}
                       imei={imei}
                       nombreContenedor={nombreContenedor}
                       rangoLabel={rangoGraficaLabel}
                       zonaHoraria={zonaHoraria}
                       tempUnidad={tempUnidad}
+                      mostrarRango={marcarRango}
+                      tramos={capaAlerta.tramos}
                     />
                   </section>
 

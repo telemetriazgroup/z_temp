@@ -9,6 +9,8 @@ interface AlarmCatalogDetailPanelProps {
   compact?: boolean;
   /** Si true (admin/superadmin), muestra ficha técnica completa. */
   showTechnical?: boolean;
+  /** Sin tarjeta propia: el modal del detalle ya pone el título. */
+  sinMarco?: boolean;
 }
 
 export function AlarmCatalogDetailPanel({
@@ -16,6 +18,7 @@ export function AlarmCatalogDetailPanel({
   alarmCode,
   compact = false,
   showTechnical = false,
+  sinMarco = false,
 }: AlarmCatalogDetailPanelProps) {
   if (catalog == null) {
     if (alarmCode == null) return null;
@@ -30,6 +33,35 @@ export function AlarmCatalogDetailPanel({
 
   const mensaje =
     catalog.mensajeUsuario?.trim() || catalog.titleEs || `Alarma código ${catalog.code}`;
+
+  if (sinMarco) {
+    if (!showTechnical) {
+      return (
+        <p className="text-sm text-muted-foreground">
+          Mensaje para el operador. El detalle técnico solo está disponible para
+          administradores.
+        </p>
+      );
+    }
+    return (
+      <div className="space-y-4 text-sm">
+        <section>
+          <h4 className="font-semibold mb-1">Mensaje al usuario</h4>
+          <p className="whitespace-pre-wrap text-muted-foreground">{mensaje}</p>
+        </section>
+        <section>
+          <h4 className="font-semibold mb-1">Descripción</h4>
+          <p className="whitespace-pre-wrap text-muted-foreground">{catalog.descriptionEs}</p>
+        </section>
+        <section>
+          <h4 className="font-semibold mb-1">Acción correctiva</h4>
+          <p className="whitespace-pre-wrap text-muted-foreground">
+            {catalog.correctiveActionEs}
+          </p>
+        </section>
+      </div>
+    );
+  }
 
   if (!showTechnical) {
     if (compact) {
