@@ -598,6 +598,22 @@ async function asegurarDestinos(run, campana) {
   if (!rootId) throw new Error('Falta la carpeta general de Drive');
   if (run.reprocesar) {
     const cortes = cortesDeTareas(run);
+    if (run.semanasReemplazadas) {
+      const falta = run.tareas.some((t) => !t.carpetaId);
+      if (!falta) return;
+      const creadas = await crearCarpetasDeCortes({ cliente: campana.cliente, cortes, rootId });
+      run.clienteCarpetaUrl = creadas.clienteCarpetaUrl;
+      run.clienteCarpetaId = creadas.clienteCarpetaId;
+      const byKey = new Map(creadas.cortes.map((c) => [`${c.ruta}|${c.desde}`, c]));
+      for (const tarea of run.tareas) {
+        if (tarea.carpetaId) continue;
+        const corte = byKey.get(`${tarea.ruta}|${tarea.desde}`);
+        if (!corte) continue;
+        tarea.carpetaId = corte.carpetaId;
+        tarea.carpetaUrl = corte.carpetaUrl;
+      }
+      return;
+    }
     await eliminarSemanasCampaña({ cliente: campana.cliente, cortes, rootId });
     const creadas = await crearCarpetasDeCortes({ cliente: campana.cliente, cortes, rootId });
     run.clienteCarpetaUrl = creadas.clienteCarpetaUrl;
@@ -612,6 +628,8 @@ async function asegurarDestinos(run, campana) {
       tarea.carpetaId = corte.carpetaId;
       tarea.carpetaUrl = corte.carpetaUrl;
     }
+    run.semanasReemplazadas = true;
+    persistRun(run);
     return;
   }
   const falta = run.tareas.some((t) => !t.carpetaId);

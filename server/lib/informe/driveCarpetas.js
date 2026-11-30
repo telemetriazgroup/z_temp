@@ -51,6 +51,33 @@ async function buscarCarpeta(drive, parentId, name) {
   return hijas.find((f) => f.name === name) ?? null;
 }
 
+function esperar(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Drive tarda en ocultar una carpeta recién enviada a la papelera. */
+async function esperarFuera(drive, parentId, name, idViejo) {
+  for (let i = 0; i < 8; i += 1) {
+    const hijas = await carpetasHijas(drive, parentId);
+    const sigue = hijas.find((f) => f.id === idViejo || f.name === name);
+    if (!sigue) return;
+    if (sigue.id === idViejo) {
+      await drive.files
+        .update({
+          fileId: idViejo,
+          requestBody: { trashed: true },
+          supportsAllDrives: true,
+        })
+        .catch(() => {});
+    }
+    await esperar(700 * (i + 1));
+  }
+  const hijas = await carpetasHijas(drive, parentId);
+  if (hijas.some((f) => f.id === idViejo || f.name === name)) {
+    throw new Error(`La carpeta ${name} sigue en Drive después de eliminarla`);
+  }
+}
+
 async function asegurarCarpeta(drive, parentId, name) {
   const hijas = await carpetasHijas(drive, parentId);
   const found = hijas.find((f) => f.name === name);
@@ -78,7 +105,16 @@ export async function archivarEnDrive(fileId) {
 }
 
 export async function subirPdf(parentId, filePath, nombre) {
+  if (!parentId) throw new Error('No hay carpeta de destino en Drive');
   const drive = driveClient();
+  const destino = await drive.files.get({
+    fileId: parentId,
+    fields: 'id, trashed, mimeType',
+    supportsAllDrives: true,
+  });
+  if (destino.data.trashed || destino.data.mimeType !== 'application/vnd.google-apps.folder') {
+    throw new Error('La carpeta de la semana no está disponible');
+  }
   const created = await drive.files.create({
     requestBody: {
       name: nombre,
@@ -92,7 +128,19 @@ export async function subirPdf(parentId, filePath, nombre) {
     supportsAllDrives: true,
     fields: 'id, name, webViewLink',
   });
-  return created.data;
+  const puesto = await drive.files.get({
+    fileId: created.data.id,
+    fields: 'id, name, parents, trashed, webViewLink',
+    supportsAllDrives: true,
+  });
+  if (puesto.data.trashed || !(puesto.data.parents || []).includes(parentId)) {
+    throw new Error('El PDF no quedó en la carpeta de la semana');
+  }
+  return {
+    id: puesto.data.id,
+    name: puesto.data.name,
+    webViewLink: puesto.data.webViewLink,
+  };
 }
 
 function cortesUnicos(cortes) {
@@ -161,6 +209,7 @@ export async function eliminarSemanasCampaña({ cliente, cortes, rootId }) {
       requestBody: { trashed: true },
       supportsAllDrives: true,
     });
+    await esperarFuera(drive, mes.id, corte.semanaCarpeta, semana.id);
     eliminadas.push(corte.ruta || `${nombre}/${corte.mesCarpeta}/${corte.semanaCarpeta}`);
   }
   return eliminadas;
