@@ -128,7 +128,8 @@ export function effectiveEnRangoFromDispositivo(dispositivo, rangoOpts = null) {
  */
 export function rowEnRangoTemperaturaParaAlerta(row, rangoOpts = null) {
   if (row == null) return null;
-  if (row.power_state === 0) return null;
+  // power_state 0 con fases consumiendo es un falso apagado: igual se mide el retorno.
+  if (powerStateEfectivo(row, row.codigo) === 0) return null;
   return enBandaSetpoint(row.return_air, row.set_point, rangoOpts);
 }
 
@@ -139,8 +140,8 @@ export function rowEnRangoTemperaturaParaAlerta(row, rangoOpts = null) {
  */
 export function rowEnRangoParaAlerta(row, rangoOpts = null) {
   if (row == null) return null;
-  if (row.power_state === 0) return null;
-  if (filaDefrostEfectivo(row)) return true;
+  if (powerStateEfectivo(row, row.codigo) === 0) return null;
+  if (filaDefrostEfectivo(row, row.codigo)) return true;
   return rowEnRangoTemperaturaParaAlerta(row, rangoOpts);
 }
 
@@ -153,14 +154,11 @@ export function effectiveEnRangoAlertaFromDispositivo(dispositivo, rangoOpts = n
   if (defrostActivoEfectivo(dispositivo)) return true;
 
   const d = dispositivo.ultimo_dato ?? {};
-  if (d.power_state === 0) return null;
-
   return rowEnRangoParaAlerta(
     {
-      power_state: d.power_state,
-      en_defrost: dispositivo.en_defrost,
-      set_point: d.set_point,
-      return_air: d.return_air,
+      ...d,
+      codigo: d.codigo ?? dispositivo.codigo,
+      en_defrost: dispositivo.en_defrost ?? d.en_defrost,
     },
     rangoOpts
   );
@@ -173,8 +171,10 @@ export function effectiveEnRangoAlertaFromDispositivo(dispositivo, rangoOpts = n
 export function enRangoTemperaturaAlertaFromDispositivo(dispositivo, rangoOpts = null) {
   if (dispositivo == null) return null;
   const d = dispositivo.ultimo_dato ?? {};
-  if (d.power_state === 0) return null;
-  return enBandaSetpoint(d.return_air, d.set_point, rangoOpts);
+  return rowEnRangoTemperaturaParaAlerta(
+    { ...d, codigo: d.codigo ?? dispositivo.codigo },
+    rangoOpts
+  );
 }
 
 function sortHistorialConEffective(datos, evalFn, rangoOpts) {
@@ -351,6 +351,11 @@ export async function fetchHistorialUltimasHoras(
   if (previo && Date.now() - previo.at < CACHE_HISTORIAL_MS) return previo.data;
   const fechaInicial = new Date(fechaFinal.getTime() - horas * MS_HORA);
   const data = await fetchHistorialRango(codigo, imei, fechaInicial, fechaFinal);
+  if (Array.isArray(data?.datos)) {
+    data.datos = data.datos.map((row) =>
+      row != null && row.codigo == null ? { ...row, codigo } : row
+    );
+  }
   cacheHistorial.set(clave, { at: Date.now(), data });
   if (cacheHistorial.size > 400) cacheHistorial.delete(cacheHistorial.keys().next().value);
   return data;

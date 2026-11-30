@@ -8,7 +8,11 @@ import nodemailer from 'nodemailer';
 import { readJson, writeJson } from '../store.js';
 import { deviceRowKey } from '../telemetry.js';
 import { isEquipoApagado } from '../powerState.js';
-import { effectiveEnRangoAlertaFromDispositivo } from '../historicalTelemetry.js';
+import {
+  effectiveEnRangoAlertaFromDispositivo,
+  resolveAlertOutOfRangeSince,
+} from '../historicalTelemetry.js';
+import { lecturasDesde } from '../lecturas/recientes.js';
 import { ajusteDefrostAlerta } from '../analisis/defrostAlerta.js';
 import { resolveRangoOptsForDevice } from '../deviceAlertConfigRepository.js';
 import { getSmtpConfig } from '../smtpRepository.js';
@@ -361,6 +365,29 @@ function condicionDe(dispositivo, now) {
   );
   if (enRango === false) return { kind: 'fuera_rango', horas: null, since: null };
   return null;
+}
+
+/** Inicio real del fuera de rango con las lecturas ya guardadas. No llama a la API. */
+async function inicioFueraLocal(dispositivo, now) {
+  if (!dispositivo?.imei || !dispositivo?.codigo) return null;
+  try {
+    const after = new Date(now.getTime() - 14 * 60 * 60 * 1000).toISOString();
+    const local = await lecturasDesde({
+      codigo: dispositivo.codigo,
+      imei: dispositivo.imei,
+      after,
+    });
+    const datos = (local.datos || []).map((row) =>
+      row != null && row.codigo == null ? { ...row, codigo: dispositivo.codigo } : row
+    );
+    return resolveAlertOutOfRangeSince(
+      datos,
+      now,
+      resolveRangoOptsForDevice(deviceRowKey(dispositivo))
+    );
+  } catch {
+    return null;
+  }
 }
 
 function tituloEvento(kind) {
@@ -845,6 +872,7 @@ export async function evaluarAvisosGrupoWhatsapp(dispositivos, now = new Date())
         const previo = avisos.episodios[claveEp];
         if (motor?.kind === condicion.kind && motor.since) since = motor.since;
         else if (previo?.kind === condicion.kind && previo.since) since = previo.since;
+        else if (condicion.kind === 'fuera_rango') since = (await inicioFueraLocal(dispositivo, now)) || now.toISOString();
         else since = now.toISOString();
         const ms = new Date(since).getTime();
         horas = Number.isFinite(ms) ? (now.getTime() - ms) / 3600000 : 0;
@@ -940,6 +968,7 @@ export async function auditarAlertasGrupo(now = new Date()) {
         const previo = avisos.episodios?.[rowKey];
         if (motor?.kind === condicion.kind && motor.since) since = motor.since;
         else if (previo?.kind === condicion.kind && previo.since) since = previo.since;
+        else if (condicion.kind === 'fuera_rango') since = (await inicioFueraLocal(dispositivo, now)) || now.toISOString();
         else since = now.toISOString();
         const ms = new Date(since).getTime();
         horas = Number.isFinite(ms) ? (now.getTime() - ms) / 3600000 : 0;
