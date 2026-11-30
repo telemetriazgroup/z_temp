@@ -20,8 +20,9 @@ import { getDeviceNameByImei, getDeviceNameByRowKey, getDeviceNamesView } from '
 import { listGruposEquipos } from '../gruposEquiposRepository.js';
 import { loadCurrentDispositivos } from '../dashboard/fleetStore.js';
 import { fechaCorta, graficaHoras, imagenDatosRelevantes } from './consultaEquipo.js';
+import { temperaturaCajaValida } from '../lecturasValidas.js';
 import { horaConversada, relatoParaGrupo } from './analisisChat.js';
-import { decisionDeAlerta, horasTexto, marcaCobertura, textoCoberturaInestable } from './cobertura.js';
+import { decisionDeAlerta, horasTexto, marcaCobertura, textoCoberturaInestable, textoRecuperacionGrupo } from './cobertura.js';
 import { charlaMs, leerAjustesWa } from './ajustes.js';
 import { jidDeTelefono } from './telefono.js';
 import { encolarTexto } from './outbox.js';
@@ -128,6 +129,63 @@ function quitarDeCola(avisos, rowKey) {
   const antes = avisos.cola.length;
   avisos.cola = avisos.cola.filter((x) => x.rowKey !== rowKey);
   return avisos.cola.length !== antes;
+}
+
+function enviosAbiertosDe(avisos, jid, rowKey) {
+  const prefijo = `${jid}|${rowKey}|`;
+  const out = [];
+  for (const [clave, previo] of Object.entries(avisos.enviados || {})) {
+    if (!clave.startsWith(prefijo)) continue;
+    if (!previo || typeof previo !== 'object' || previo.abierto === false) continue;
+    out.push({
+      clave,
+      kind: clave.slice(prefijo.length),
+      since: previo.since || previo.at || null,
+      menciones: Array.isArray(previo.menciones) ? previo.menciones : [],
+    });
+  }
+  return out;
+}
+
+function horasEntre(since, now) {
+  const ms = new Date(since || 0).getTime();
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  return (now.getTime() - ms) / 3600000;
+}
+
+function estadoActualDe(dispositivo) {
+  const d = dispositivo?.ultimo_dato || {};
+  const conexion = String(dispositivo?.estado_conexion || dispositivo?.estado || 'online').toUpperCase();
+  const partes = [`conexión ${conexion}`];
+  const set = Number(d.set_point);
+  const ret = temperaturaCajaValida(d.return_air);
+  const sup = temperaturaCajaValida(d.temp_supply_1);
+  if (Number.isFinite(set)) partes.push(`set ${set.toFixed(1)} °C`);
+  if (ret != null) partes.push(`retorno ${ret.toFixed(1)} °C`);
+  if (sup != null) partes.push(`suministro ${sup.toFixed(1)} °C`);
+  return partes.join(' · ');
+}
+
+function cerrarEnviosDeGrupo(avisos, jid, rowKey, now) {
+  if (!avisos.enviados) return false;
+  const prefijo = `${jid}|${rowKey}|`;
+  let cambio = false;
+  for (const clave of Object.keys(avisos.enviados)) {
+    if (!clave.startsWith(prefijo)) continue;
+    const previo = avisos.enviados[clave];
+    if (typeof previo === 'string') {
+      avisos.enviados[clave] = { at: now.toISOString(), abierto: false };
+      cambio = true;
+      continue;
+    }
+    if (previo && previo.abierto !== false) {
+      previo.abierto = false;
+      previo.cerrado = now.toISOString();
+      if (!previo.at) previo.at = now.toISOString();
+      cambio = true;
+    }
+  }
+  return cambio;
 }
 
 function cerrarEnviosDe(avisos, rowKey, now) {
@@ -730,7 +788,13 @@ async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kin
     await correoSinGrafica({ dispositivo, kind, horas, since }).catch((e) => console.warn('[wa-grupo] correo', e.message));
     return false;
   }
-  avisos.enviados[`${cfg.jid}|${rowKey}|${kind}`] = { at: now.toISOString(), abierto: true, since, horas };
+  avisos.enviados[`${cfg.jid}|${rowKey}|${kind}`] = {
+    at: now.toISOString(),
+    abierto: true,
+    since,
+    horas,
+    menciones,
+  };
   avisos.abiertos[rowKey] = kind;
   await registrarSeguimientoAlerta({
     rowKey,
@@ -822,6 +886,52 @@ async function despacharColaGrupo({ avisos, activos, porClave, porImei, indice, 
   return cambio;
 }
 
+async function publicarVuelta({ cfg, dispositivo, indice, now, avisos, abiertos }) {
+  const equipo = equipoParaGrafica(dispositivo, indice);
+  const nombre = nombreVisible(equipo.nombre);
+  const ahora = estadoActualDe(dispositivo);
+  const relato = abiertos
+    .map((envio) =>
+      textoRecuperacionGrupo({
+        kind: envio.kind,
+        horas: horasEntre(envio.since, now),
+        desde: envio.since ? fechaCorta(envio.since) : '',
+        hasta: fechaCorta(now.toISOString()),
+        ahora,
+      })
+    )
+    .join('\n');
+  const guardadas = abiertos.flatMap((envio) => envio.menciones || []);
+  const menciones = [...new Set((guardadas.length ? guardadas : cfg.menciones || []).map(String))].filter((jid) =>
+    jid.includes('@')
+  );
+  const texto = armarAviso({
+    saludo: saludoDeMenciones(cfg, now),
+    marcas: textoMenciones(menciones),
+    nombre,
+    relato,
+  });
+  await registrarSeguimientoAlerta({
+    rowKey: deviceRowKey(dispositivo),
+    imei: dispositivo.imei,
+    codigo: dispositivo.codigo,
+    nombre,
+    texto: relato,
+  }).catch((e) => console.warn('[wa-grupo] vuelta', e.message));
+  const grafica = await graficaHoras(equipo, 12, {
+    titulo: '12 h',
+    recuperacion: now.toISOString(),
+  }).catch(() => null);
+  anotarHistorialGrupo(cfg.jid, texto, 'vuelta');
+  encolarTexto(cfg.jid, texto, {
+    esAlerta: true,
+    telefono: cfg.jid,
+    tipo: 'vuelta_grupo',
+    media: grafica?.media,
+    mentions: menciones.length ? menciones : undefined,
+  });
+}
+
 export async function evaluarAvisosGrupoWhatsapp(dispositivos, now = new Date()) {
   const activos = leerTodo().filter((g) => g.activo === true && (g.rowKeys || []).length > 0);
   if (!activos.length || !Array.isArray(dispositivos) || !dispositivos.length) return;
@@ -847,16 +957,37 @@ export async function evaluarAvisosGrupoWhatsapp(dispositivos, now = new Date())
       vistos.add(claveEp);
       const condicion = condicionDe(dispositivo, now);
       if (!condicion) {
-        if (cerrarEnviosDe(avisos, rowKey, now) || quitarDeCola(avisos, rowKey)) cambio = true;
-        if (avisos.episodios[claveEp] || avisos.graves?.[rowKey] || avisos.abiertos?.[rowKey]) {
-          const kindPrevio = avisos.abiertos?.[rowKey] || avisos.episodios[claveEp]?.kind;
-          delete avisos.episodios[claveEp];
-          if (avisos.graves) delete avisos.graves[rowKey];
-          if (avisos.abiertos) delete avisos.abiertos[rowKey];
-          cambio = true;
-          void cerrarSeguimientoAutomatico(rowKey, motivoCierre(kindPrevio)).catch((e) =>
-            console.warn('[wa-grupo] cierre', e.message)
+        const abiertos = enviosAbiertosDe(avisos, cfg.jid, rowKey);
+        if (abiertos.length && enVentanaDeGrupo(cfg, now)) {
+          await publicarVuelta({ cfg, dispositivo, indice, now, avisos, abiertos }).catch((e) =>
+            console.warn('[wa-grupo] vuelta', e.message)
           );
+          cambio = true;
+        }
+        if (!abiertos.length || enVentanaDeGrupo(cfg, now)) {
+          if (cerrarEnviosDeGrupo(avisos, cfg.jid, rowKey, now) || quitarDeCola(avisos, rowKey)) cambio = true;
+        }
+        if (avisos.episodios[claveEp] || avisos.graves?.[rowKey] || avisos.abiertos?.[rowKey]) {
+          const kindPrevio = avisos.abiertos?.[rowKey] || avisos.episodios[claveEp]?.kind || abiertos[0]?.kind;
+          if (!abiertos.length || enVentanaDeGrupo(cfg, now)) {
+            delete avisos.episodios[claveEp];
+            if (avisos.graves) delete avisos.graves[rowKey];
+            if (avisos.abiertos) delete avisos.abiertos[rowKey];
+            cambio = true;
+            const horas = abiertos[0] ? horasEntre(abiertos[0].since, now) : null;
+            const detalle = abiertos.length
+              ? textoRecuperacionGrupo({
+                  kind: kindPrevio,
+                  horas,
+                  desde: abiertos[0].since ? fechaCorta(abiertos[0].since) : '',
+                  hasta: fechaCorta(now.toISOString()),
+                  ahora: estadoActualDe(dispositivo),
+                })
+              : motivoCierre(kindPrevio);
+            void cerrarSeguimientoAutomatico(rowKey, detalle).catch((e) =>
+              console.warn('[wa-grupo] cierre', e.message)
+            );
+          }
         }
         continue;
       }

@@ -1022,7 +1022,16 @@ export async function vistaDiaCorrida(actor, runId, body) {
     child.stderr.on('data', (b) => {
       err += b.toString();
     });
-    child.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error((err || out).trim() || `vista ${code}`))));
+    child.on('close', (code) => {
+      if (code === 0) return resolve(out);
+      const bruto = (err || out).trim();
+      const linea = bruto
+        .split('\n')
+        .map((l) => l.trim())
+        .reverse()
+        .find((l) => l && !l.startsWith('File ') && !l.startsWith('~'));
+      reject(new Error(linea || `No se pudo armar la vista previa (${code})`));
+    });
   });
   const vista = JSON.parse(String(payload).trim().split('\n').pop());
   return {

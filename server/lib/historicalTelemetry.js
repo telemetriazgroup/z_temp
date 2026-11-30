@@ -6,6 +6,7 @@ import { formatoFechaQueryApi, parseTelemetryDate, parseTelemetryTimestamp, star
 import { getMargenesSetpoint, toleranciaSetpointDefault } from './rangoTemperatura.js';
 import { defrostActivoEfectivo, filaDefrostEfectivo } from './powerState.js';
 import { powerStateEfectivo } from './powerEfectivo.js';
+import { evaporadorValido, numeroLectura, temperaturaCajaValida } from './lecturasValidas.js';
 
 const MS_HORA = 60 * 60 * 1000;
 export const HISTORICAL_WINDOW_HOURS = 12;
@@ -130,7 +131,10 @@ export function rowEnRangoTemperaturaParaAlerta(row, rangoOpts = null) {
   if (row == null) return null;
   // power_state 0 con fases consumiendo es un falso apagado: igual se mide el retorno.
   if (powerStateEfectivo(row, row.codigo) === 0) return null;
-  return enBandaSetpoint(row.return_air, row.set_point, rangoOpts);
+  const crudo = numeroLectura(row.return_air);
+  const ret = temperaturaCajaValida(row.return_air);
+  if (crudo != null && ret == null) return null;
+  return enBandaSetpoint(ret, row.set_point, rangoOpts);
 }
 
 /**
@@ -467,17 +471,19 @@ const MS_30MIN = 30 * 60 * 1000;
 
 function mapRowToPunto(row, ts) {
   const fechaRaw = row.created_at ?? row.fecha ?? null;
+  const retorno = temperaturaCajaValida(row.return_air);
+  const retornoMalo = numeroLectura(row.return_air) != null && retorno == null;
   return {
     ts,
     fecha: fechaRaw,
     hora: formatTimeShortTz(fechaRaw ?? new Date(ts).toISOString()),
     horaCompleta: formatChartAxisLabel(fechaRaw ?? new Date(ts).toISOString()),
     setPoint: row.set_point ?? null,
-    returnAir: row.return_air ?? null,
-    tempSupply: row.temp_supply_1 ?? null,
-    evaporatorCoil: row.evaporation_coil ?? null,
+    returnAir: retorno,
+    tempSupply: temperaturaCajaValida(row.temp_supply_1),
+    evaporatorCoil: evaporadorValido(row.evaporation_coil),
     powerState: row.power_state ?? null,
-    enRango: row.en_rango ?? null,
+    enRango: retornoMalo ? null : row.en_rango ?? null,
   };
 }
 

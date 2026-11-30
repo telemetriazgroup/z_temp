@@ -23,6 +23,22 @@ export function horasTexto(horas) {
   return `${Math.round(n * 10) / 10} h`;
 }
 
+function fraseVuelta(kind) {
+  if (kind === 'fuera_linea') return ['Ya volvió la cobertura.', 'cobertura inestable'];
+  if (kind === 'apagado') return ['Ya encendió.', 'apagado'];
+  return ['Ya volvió a rango.', 'fuera de rango'];
+}
+
+/** Texto del aviso de cierre: qué pasó, cuánto duró y cómo está ahora. */
+export function textoRecuperacionGrupo({ kind, horas, desde, hasta, ahora }) {
+  const [vuelta, situacion] = fraseVuelta(kind);
+  const duracion = Number.isFinite(Number(horas))
+    ? `Estuvo en ${situacion} ${horasTexto(horas)}, desde ${desde || 'sin marca'} hasta ${hasta || 'ahora'}.`
+    : `Estuvo en ${situacion}. No hay marca del inicio.`;
+  const estado = String(ahora || '').trim();
+  return [vuelta, duracion, estado ? `Ahora: ${estado}.` : ''].filter(Boolean).join('\n');
+}
+
 /**
  * La misma regla con la que el asistente avisa o se queda callado.
  * `pronto` es cuando ya pasó tres cuartos del umbral.

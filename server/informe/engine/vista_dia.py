@@ -20,12 +20,19 @@ from ztrack_core import (
 from ztrack_informe import grafica_dia
 
 
+def leer_fechas(serie: pd.Series) -> pd.Series:
+    """Acepta marcas con nanosegundos y offset, como 2026-11-18 12:01:51.733608303-05:00."""
+    texto = serie.astype(str).str.strip()
+    texto = texto.str.replace(r"(\.\d{6})\d+", r"\1", regex=True)
+    return pd.to_datetime(texto, format="mixed", utc=True).dt.tz_convert("America/Lima")
+
+
 def main() -> int:
     datos, cfg_path, dia = sys.argv[1], sys.argv[2], sys.argv[3]
     with open(cfg_path, encoding="utf-8") as fh:
         cfg = json.load(fh)
     df = pd.read_csv(datos)
-    df["fecha"] = pd.to_datetime(df["fecha"], utc=True).dt.tz_convert("America/Lima")
+    df["fecha"] = leer_fechas(df["fecha"])
     if "origen" not in df.columns:
         df["origen"] = "real"
     if df.empty or df["set_point"].dropna().empty:

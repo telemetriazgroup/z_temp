@@ -5,6 +5,13 @@ export function numeroLectura(value) {
   return Number.isFinite(n) ? n : null;
 }
 
+/** Retorno y suministro. Por encima de 120 °C o por debajo de −45 °C es una mala lectura. */
+export function temperaturaCajaValida(value) {
+  const n = numeroLectura(value);
+  if (n == null || n > 120 || n < -45) return null;
+  return n;
+}
+
 export function usdaValido(value) {
   const n = numeroLectura(value);
   if (n == null || n < -30) return null;

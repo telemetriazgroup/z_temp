@@ -7,7 +7,7 @@ import { rowEnRangoEffective } from '../historicalTelemetry.js';
 import { lecturasParaAlerta } from '../lecturas/recientes.js';
 import { getHistorialVistaPrefs } from '../historialVistaPrefsRepository.js';
 import { parseTelemetryTimestamp } from '../timezone.js';
-import { evaporadorParaGrafica, evaporadorValido, usdaValido } from '../lecturasValidas.js';
+import { evaporadorParaGrafica, evaporadorValido, numeroLectura, temperaturaCajaValida, usdaValido } from '../lecturasValidas.js';
 import { marcasEjeFechas, svgEtiquetasEje, svgLineasHoras, svgSombra, tramosCondicion } from '../ejeFechas.js';
 import { etiqueta } from './equiposCuenta.js';
 import { rangoWhatsappDe } from './controlFlota.js';
@@ -177,14 +177,22 @@ export function textoDetalle(e, username) {
 
 function puntoDe(row) {
   const t = row.telemetry && typeof row.telemetry === 'object' ? row.telemetry : row;
+  const ret = temperaturaCajaValida(t.return_air);
+  const sup = temperaturaCajaValida(t.temp_supply_1);
+  const retornoMalo = numeroLectura(t.return_air) != null && ret == null;
   return {
     at: t.capturedAt || row.created_at || row.fecha || row.captured_at || row.capturedAt,
     set: num(t.set_point),
-    sup: num(t.temp_supply_1),
-    ret: num(t.return_air),
+    sup,
+    ret,
     eva: evaporadorParaGrafica(t.evaporation_coil),
     power: num(t.power_state),
-    enRango: rowEnRangoEffective(t),
+    enRango: rowEnRangoEffective({
+      ...t,
+      return_air: ret,
+      temp_supply_1: sup,
+      en_rango: retornoMalo ? null : t.en_rango,
+    }),
   };
 }
 
@@ -570,7 +578,19 @@ function pathBanda(puntos, margen, x, y) {
   return d.trim();
 }
 
-function svgGrafica(puntos, titulo, tramos = [], sombra, banda = null) {
+function marcaRecuperacion(marcaMs, x, minT, maxT, techo, piso) {
+  if (!Number.isFinite(marcaMs)) return '';
+  let t = marcaMs;
+  if (t > maxT && t - maxT <= 30 * 60 * 1000) t = maxT;
+  if (t < minT || t > maxT) return '';
+  const xx = x(t).toFixed(1);
+  return (
+    `<line x1="${xx}" y1="${techo}" x2="${xx}" y2="${piso}" stroke="#2563eb" stroke-width="2.5"/>` +
+    `<text x="${xx}" y="${techo + 14}" font-size="11" font-weight="700" fill="#2563eb" text-anchor="middle">Volvió</text>`
+  );
+}
+
+function svgGrafica(puntos, titulo, tramos = [], sombra, banda = null, marcaMs = null) {
   const W = 820;
   const H = 500;
   const L = 52;
@@ -655,6 +675,7 @@ function svgGrafica(puntos, titulo, tramos = [], sombra, banda = null) {
   <line x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}" stroke="#999"/>
   ${paths}
   ${etiquetasRetorno}
+  ${marcaRecuperacion(marcaMs, x, minT, maxT, T, H - B)}
   ${ejes}
 </svg>`;
 }
@@ -757,12 +778,14 @@ export async function graficaHoras(e, horas, opts = {}) {
     }
   }
   const bandaCfg = bandaNormal(e, null);
+  const marca = opts.recuperacion ? new Date(opts.recuperacion).getTime() : null;
   const svg = svgGrafica(
     adelgazar(conTiempo),
     opts.titulo || `${etiqueta(e)} · ${horas} h`,
     tramos,
     esDoceHoras ? { suave: true, opacidad: 0.4 } : undefined,
-    { bajo: Number(bandaCfg?.min ?? 4), alto: Number(bandaCfg?.max ?? 4) }
+    { bajo: Number(bandaCfg?.min ?? 4), alto: Number(bandaCfg?.max ?? 4) },
+    marca
   );
   if (!svg) {
     return { texto: `*${etiqueta(e)}*\nLas muestras no traen temperaturas.\n\n${PIE_MENU}` };
