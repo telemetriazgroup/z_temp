@@ -26,14 +26,15 @@ def main() -> int:
     c.drawString(
         40,
         y,
-        "Horas fuera de rango sin defrost, y el total (esas horas más el defrost). "
+        "Horas fuera de rango y horas en defrost, por separado. "
+        "El defrost no se suma a las horas fuera de rango. "
         "Los días retenidos no entran en este resumen.",
     )
     y -= 22
     c.setFont("Helvetica-Bold", 8)
     c.drawString(40, y, "Equipo")
-    c.drawString(280, y, "Fuera sin defrost")
-    c.drawString(400, y, "Fuera total")
+    c.drawString(280, y, "Horas fuera de rango")
+    c.drawString(400, y, "Horas en defrost")
     c.drawString(500, y, "Días")
     y -= 8
     c.line(40, y, w - 40, y)
@@ -45,15 +46,15 @@ def main() -> int:
             y = h - 48
             c.setFont("Helvetica", 8)
         c.drawString(40, y, str(fila["nombre"])[:42])
-        c.drawRightString(370, y, f"{fila['horas_sin_defrost']:.1f} h")
-        c.drawRightString(470, y, f"{fila['horas_total']:.1f} h")
+        c.drawRightString(370, y, f"{fila['horas_fuera_rango']:.1f} h")
+        c.drawRightString(470, y, f"{fila['horas_defrost']:.1f} h")
         c.drawRightString(545, y, str(fila["dias"]))
         y -= 14
     y -= 8
     c.setFont("Helvetica-Bold", 9)
     c.drawString(40, y, "Total campaña")
-    c.drawRightString(370, y, f"{spec['total_sin_defrost']:.1f} h")
-    c.drawRightString(470, y, f"{spec['total']:.1f} h")
+    c.drawRightString(370, y, f"{spec['total_fuera_rango']:.1f} h")
+    c.drawRightString(470, y, f"{spec['total_defrost']:.1f} h")
     c.save()
     return 0
 

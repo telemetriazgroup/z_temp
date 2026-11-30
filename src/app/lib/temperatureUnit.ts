@@ -8,18 +8,31 @@ export function normalizeTemperaturaUnidad(
   return s === 'F' || s === 'FAHRENHEIT' ? 'F' : 'C';
 }
 
+/** Número finito. Un texto numérico de la API también cuenta. */
+export function toFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
 /** Telemetría llega en °C. */
 export function celsiusToDisplay(
-  celsius: number | null | undefined,
+  celsius: unknown,
   unit: TemperaturaUnidad
 ): number | null {
-  if (celsius == null || Number.isNaN(celsius)) return null;
-  if (unit === 'F') return (celsius * 9) / 5 + 32;
-  return celsius;
+  const n = toFiniteNumber(celsius);
+  if (n == null) return null;
+  if (unit === 'F') return (n * 9) / 5 + 32;
+  return n;
 }
 
 export function formatTemperatura(
-  celsius: number | null | undefined,
+  celsius: unknown,
   unit: TemperaturaUnidad = 'C',
   decimals = 1
 ): string {

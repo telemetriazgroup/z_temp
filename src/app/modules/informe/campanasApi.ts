@@ -114,6 +114,34 @@ export async function borrarCampana(id: string): Promise<void> {
   await parse(res);
 }
 
+export type SemanaCampaña = {
+  ruta: string;
+  mesCarpeta: string;
+  semanaCarpeta: string;
+  desde: string;
+  hasta: string;
+  carpetaUrl: string;
+};
+
+export async function detectarSemanasCampana(id: string): Promise<SemanaCampaña[]> {
+  const res = await fetch(`${BASE}/campanas/${id}/semanas`, { headers: sessionHeaders() });
+  const body = await parse<{ data: { semanas: SemanaCampaña[] } }>(res);
+  return body.data.semanas;
+}
+
+export async function reprocesarSemanas(
+  id: string,
+  input: { clave: string; semanas: { ruta: string }[] }
+): Promise<CorridaCampana> {
+  const res = await fetch(`${BASE}/campanas/${id}/reprocesar`, {
+    method: 'POST',
+    headers: sessionHeaders(),
+    body: JSON.stringify(input),
+  });
+  const body = await parse<{ data: CorridaCampana }>(res);
+  return body.data;
+}
+
 export async function lanzarCampana(id: string): Promise<CorridaCampana> {
   const res = await fetch(`${BASE}/campanas/${id}/lanzar`, {
     method: 'POST',
@@ -123,9 +151,40 @@ export async function lanzarCampana(id: string): Promise<CorridaCampana> {
   return body.data;
 }
 
+export type VistaDia = {
+  dia: string;
+  nombre: string;
+  png: string;
+  horasFuera: number;
+  horasDefrost: number;
+  horasEnRango: number;
+  horasSinDato: number;
+  estados: { hora: number; estado: string }[];
+};
+
+export async function vistaDiaCorrida(
+  runId: string,
+  input: { imei: string; codigo: string; desde: string; dia: string }
+): Promise<VistaDia> {
+  const res = await fetch(`${BASE}/corridas/${runId}/vista`, {
+    method: 'POST',
+    headers: sessionHeaders(),
+    body: JSON.stringify(input),
+  });
+  const body = await parse<{ data: VistaDia }>(res);
+  return body.data;
+}
+
 export async function ajustarDiaCorrida(
   runId: string,
-  input: { imei: string; codigo: string; desde: string; dia: string; modo: 'horas' | 'temperatura'; valor: number }
+  input: {
+    imei: string;
+    codigo: string;
+    desde: string;
+    dia: string;
+    modo: 'horas' | 'temperatura' | 'autorizar';
+    valor?: number;
+  }
 ): Promise<CorridaCampana> {
   const res = await fetch(`${BASE}/corridas/${runId}/ajustar`, {
     method: 'POST',

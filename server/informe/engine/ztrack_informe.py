@@ -193,7 +193,7 @@ def grafica_dia(df, mask_def, dia, sensor_control, tolerancia,
     ax.axhline(sp, color="#2e7d32", ls="--", lw=1.0, zorder=1)
 
     if len(g):
-        rec = (g["origen"] == "reconstruido").to_numpy()
+        rec = g["origen"].isin(["reconstruido", "inferido"]).to_numpy()
         f = g["fecha"].reset_index(drop=True)
         cam = np.flatnonzero(np.diff(rec.astype(int)))
         bordes = np.r_[0, cam + 1, len(rec)]

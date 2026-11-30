@@ -60,6 +60,32 @@ export function semanaDelMes(p) {
   return Math.floor((p.d - 1 + lunesCero(first)) / 7) + 1;
 }
 
+/** Días del mes que caen en SEMANA_n. Null si ese número no existe en el mes. */
+export function rangoSemanaMes(anio, mes, semana) {
+  const y = Number(anio);
+  const m = Number(mes);
+  const n = Number(semana);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(n) || n < 1) {
+    return null;
+  }
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const dias = [];
+  for (let d = 1; d <= last; d += 1) {
+    const p = { y, m, d };
+    if (semanaDelMes(p) === n) dias.push(p);
+  }
+  if (!dias.length) return null;
+  return { desde: iso(dias[0]), hasta: iso(dias[dias.length - 1]) };
+}
+
+export function mesDeCarpeta(nombre) {
+  const m = /^([A-Z]+)_(\d{4})$/.exec(String(nombre ?? '').trim());
+  if (!m) return null;
+  const mes = MESES.indexOf(m[1]) + 1;
+  if (!mes) return null;
+  return { anio: Number(m[2]), mes, mesCarpeta: `${m[1]}_${m[2]}` };
+}
+
 export function carpetaCliente(nombre) {
   const limpio = String(nombre ?? '')
     .trim()

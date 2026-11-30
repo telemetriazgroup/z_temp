@@ -1,6 +1,7 @@
 import type { DeviceAlertConfig } from './types';
 import type { DispositivoUltimoEstado } from '../../types';
 import { powerStateEfectivo } from '../../lib/powerEfectivo';
+import { toFiniteNumber } from '../../lib/temperatureUnit';
 
 export function isEquipoApagado(dispositivo: DispositivoUltimoEstado): boolean | null {
   const efectivo = powerStateEfectivo(dispositivo.ultimo_dato, dispositivo.codigo);
@@ -102,23 +103,24 @@ export function getMargenesSetpoint(
 }
 
 export function computeRangoLimites(
-  setPoint: number | null | undefined,
+  setPoint: unknown,
   cfg: DeviceAlertConfig | null | undefined
 ) {
-  if (setPoint == null || Number.isNaN(setPoint)) return null;
-  const { inferior, superior, personalizado } = getMargenesSetpoint(setPoint, cfg);
+  const sp = toFiniteNumber(setPoint);
+  if (sp == null) return null;
+  const { inferior, superior, personalizado } = getMargenesSetpoint(sp, cfg);
   return {
-    setPoint,
+    setPoint: sp,
     margenInferior: inferior,
     margenSuperior: superior,
-    min: setPoint - inferior,
-    max: setPoint + superior,
+    min: sp - inferior,
+    max: sp + superior,
     personalizado,
   };
 }
 
 export function formatRangoTemperatura(
-  setPoint: number | null | undefined,
+  setPoint: unknown,
   cfg: DeviceAlertConfig | null | undefined
 ): string {
   const rango = computeRangoLimites(setPoint, cfg);

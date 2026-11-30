@@ -2,12 +2,15 @@ import express from 'express';
 import { ensureUserRegistry, getUserByUsername, isSuperAdminUser } from '../usersRepository.js';
 import {
   ajustarDiaCorrida,
+  vistaDiaCorrida,
   borrarCampana,
   getCorrida,
   guardarCampana,
   lanzarCampana,
   listCampanas,
   listCorridas,
+  detectarSemanasCampana,
+  reprocesarSemanas,
 } from './campanas.js';
 
 function actorFrom(req) {
@@ -61,6 +64,28 @@ export function createCampanasRouter() {
     }
   });
 
+  router.get('/campanas/:id/semanas', async (req, res) => {
+    try {
+      const actor = actorFrom(req);
+      if (!actor) return res.status(403).json({ ok: false, error: 'Se requiere superadmin' });
+      const data = await detectarSemanasCampana(actor, req.params.id);
+      res.json({ ok: true, data });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
+  });
+
+  router.post('/campanas/:id/reprocesar', async (req, res) => {
+    try {
+      const actor = actorFrom(req);
+      if (!actor) return res.status(403).json({ ok: false, error: 'Se requiere superadmin' });
+      const data = await reprocesarSemanas(actor, req.params.id, req.body ?? {});
+      res.json({ ok: true, data });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
+  });
+
   router.post('/campanas/:id/lanzar', async (req, res) => {
     try {
       const actor = actorFrom(req);
@@ -77,6 +102,17 @@ export function createCampanasRouter() {
       const actor = actorFrom(req);
       if (!actor) return res.status(403).json({ ok: false, error: 'Se requiere superadmin' });
       res.json({ ok: true, data: listCorridas(actor, req.params.id) });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
+  });
+
+  router.post('/corridas/:id/vista', async (req, res) => {
+    try {
+      const actor = actorFrom(req);
+      if (!actor) return res.status(403).json({ ok: false, error: 'Se requiere superadmin' });
+      const data = await vistaDiaCorrida(actor, req.params.id, req.body ?? {});
+      res.json({ ok: true, data });
     } catch (e) {
       res.status(400).json({ ok: false, error: e.message });
     }

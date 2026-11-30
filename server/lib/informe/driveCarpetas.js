@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createReadStream } from 'node:fs';
 import { google } from 'googleapis';
-import { planCarpetas } from './cortesCampaña.js';
+import { carpetaCliente, mesDeCarpeta, planCarpetas, rangoSemanaMes } from './cortesCampaña.js';
 
 const DATA_DIR = process.env.CORREO_DATA_DIR ?? path.join(process.cwd(), 'data');
 
@@ -44,6 +44,11 @@ async function carpetasHijas(drive, parentId) {
     pageToken = listed.data.nextPageToken || undefined;
   } while (pageToken);
   return files;
+}
+
+async function buscarCarpeta(drive, parentId, name) {
+  const hijas = await carpetasHijas(drive, parentId);
+  return hijas.find((f) => f.name === name) ?? null;
 }
 
 async function asegurarCarpeta(drive, parentId, name) {
@@ -88,6 +93,115 @@ export async function subirPdf(parentId, filePath, nombre) {
     fields: 'id, name, webViewLink',
   });
   return created.data;
+}
+
+function cortesUnicos(cortes) {
+  const vistos = new Set();
+  const out = [];
+  for (const corte of cortes ?? []) {
+    const key = `${corte.mesCarpeta}|${corte.semanaCarpeta}`;
+    if (!corte.mesCarpeta || !corte.semanaCarpeta || vistos.has(key)) continue;
+    vistos.add(key);
+    out.push(corte);
+  }
+  return out;
+}
+
+/** Carpetas SEMANA_n que ya existen bajo el cliente. No crea ni borra nada. */
+export async function detectarSemanasDrive({ cliente, rootId }) {
+  if (!rootId) throw new Error('Falta la carpeta general de Drive');
+  const nombre = carpetaCliente(cliente);
+  const drive = driveClient();
+  const clienteFolder = await buscarCarpeta(drive, rootId, nombre);
+  if (!clienteFolder) return [];
+  const meses = await carpetasHijas(drive, clienteFolder.id);
+  const semanas = [];
+  for (const mes of meses) {
+    const parsed = mesDeCarpeta(mes.name);
+    if (!parsed) continue;
+    const hijas = await carpetasHijas(drive, mes.id);
+    for (const sem of hijas) {
+      const n = /^SEMANA_(\d+)$/.exec(sem.name || '');
+      if (!n) continue;
+      const rango = rangoSemanaMes(parsed.anio, parsed.mes, Number(n[1]));
+      if (!rango) continue;
+      semanas.push({
+        anio: parsed.anio,
+        mes: parsed.mes,
+        mesCarpeta: parsed.mesCarpeta,
+        semana: Number(n[1]),
+        semanaCarpeta: sem.name,
+        desde: rango.desde,
+        hasta: rango.hasta,
+        ruta: `${nombre}/${parsed.mesCarpeta}/${sem.name}`,
+        carpetaId: sem.id,
+        carpetaUrl: sem.webViewLink || `https://drive.google.com/drive/folders/${sem.id}`,
+      });
+    }
+  }
+  semanas.sort((a, b) => (a.desde < b.desde ? 1 : a.desde > b.desde ? -1 : 0));
+  return semanas;
+}
+
+/** Manda a la papelera las carpetas de semana que existan. El mes y el cliente se quedan. */
+export async function eliminarSemanasCampaña({ cliente, cortes, rootId }) {
+  if (!rootId) throw new Error('Falta la carpeta general de Drive');
+  const nombre = carpetaCliente(cliente);
+  const drive = driveClient();
+  const clienteFolder = await buscarCarpeta(drive, rootId, nombre);
+  const eliminadas = [];
+  if (!clienteFolder) return eliminadas;
+  for (const corte of cortesUnicos(cortes)) {
+    const mes = await buscarCarpeta(drive, clienteFolder.id, corte.mesCarpeta);
+    if (!mes) continue;
+    const semana = await buscarCarpeta(drive, mes.id, corte.semanaCarpeta);
+    if (!semana) continue;
+    await drive.files.update({
+      fileId: semana.id,
+      requestBody: { trashed: true },
+      supportsAllDrives: true,
+    });
+    eliminadas.push(corte.ruta || `${nombre}/${corte.mesCarpeta}/${corte.semanaCarpeta}`);
+  }
+  return eliminadas;
+}
+
+async function crearDesdeCortes(drive, rootId, nombre, cortes) {
+  const cache = new Map();
+  async function en(parentId, name) {
+    const key = `${parentId}/${name}`;
+    if (cache.has(key)) return cache.get(key);
+    const folder = await asegurarCarpeta(drive, parentId, name);
+    cache.set(key, folder);
+    return folder;
+  }
+  const clienteFolder = await en(rootId, nombre);
+  const creadas = [];
+  for (const corte of cortesUnicos(cortes)) {
+    const mes = await en(clienteFolder.id, corte.mesCarpeta);
+    const semana = await en(mes.id, corte.semanaCarpeta);
+    creadas.push({
+      ...corte,
+      ruta: corte.ruta || `${nombre}/${corte.mesCarpeta}/${corte.semanaCarpeta}`,
+      carpetaId: semana.id,
+      carpetaUrl: semana.webViewLink || `https://drive.google.com/drive/folders/${semana.id}`,
+      existia: Boolean(semana.existia),
+    });
+  }
+  return {
+    cliente: nombre,
+    clienteCarpetaId: clienteFolder.id,
+    clienteCarpetaUrl:
+      clienteFolder.webViewLink || `https://drive.google.com/drive/folders/${clienteFolder.id}`,
+    cortes: creadas,
+  };
+}
+
+/** Crea solo las semanas indicadas, después de haber eliminado las anteriores. */
+export async function crearCarpetasDeCortes({ cliente, cortes, rootId }) {
+  if (!rootId) throw new Error('Falta la carpeta general de Drive');
+  const nombre = carpetaCliente(cliente);
+  return crearDesdeCortes(driveClient(), rootId, nombre, cortes);
 }
 
 /** Crea, si faltan, CLIENTE / MES_AÑO / SEMANA_n bajo la carpeta general. */

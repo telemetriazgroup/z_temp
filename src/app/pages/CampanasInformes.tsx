@@ -8,15 +8,27 @@ import { fetchEquiposInforme, type EquipoInforme } from '../modules/informe/info
 import {
   borrarCampana,
   ajustarDiaCorrida,
+  vistaDiaCorrida,
+  type VistaDia,
   fetchCampanas,
   fetchCorrida,
   guardarCampana,
+  detectarSemanasCampana,
   lanzarCampana,
+  reprocesarSemanas,
+  type SemanaCampaña,
   type CampanaInforme,
   type CorridaCampana,
   type EquipoCampana,
 } from '../modules/informe/campanasApi';
 import { Button } from '../components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '../components/ui/dialog';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
@@ -76,6 +88,18 @@ export default function CampanasInformes() {
   const [busy, setBusy] = useState(false);
   const [corrida, setCorrida] = useState<CorridaCampana | null>(null);
   const [ajuste, setAjuste] = useState<Record<string, { horas: string; grados: string }>>({});
+  const [vistaAbierta, setVistaAbierta] = useState(false);
+  const [vista, setVista] = useState<(VistaDia & { imei: string; codigo: string; desde: string }) | null>(
+    null
+  );
+  const [repro, setRepro] = useState<{
+    id: string;
+    cliente: string;
+    paso: 'lista' | 'clave';
+    semanas: SemanaCampaña[];
+    elegidas: string[];
+    clave: string;
+  } | null>(null);
   const superadmin = user?.category === 'superadmin' || user?.superUser === true;
 
   const cargar = () => {
@@ -211,6 +235,41 @@ export default function CampanasInformes() {
     }
   };
 
+  const abrirReproceso = (c: CampanaInforme) => {
+    setError(null);
+    setRepro({ id: c.id, cliente: c.cliente, paso: 'lista', semanas: [], elegidas: [], clave: '' });
+    setBusy(true);
+    void detectarSemanasCampana(c.id)
+      .then((semanas) =>
+        setRepro((prev) => (prev && prev.id === c.id ? { ...prev, semanas } : prev))
+      )
+      .catch((e) => {
+        setRepro(null);
+        setError(e instanceof Error ? e.message : 'No se pudieron detectar las semanas');
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const confirmarReproceso = async () => {
+    if (!repro) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setCorrida(
+        await reprocesarSemanas(repro.id, {
+          clave: repro.clave,
+          semanas: repro.elegidas.map((ruta) => ({ ruta })),
+        })
+      );
+      setRepro(null);
+    } catch (e) {
+      setRepro((prev) => (prev ? { ...prev, clave: '' } : prev));
+      setError(e instanceof Error ? e.message : 'No se pudo reprocesar');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const generarAhora = async (id: string) => {
     setBusy(true);
     setError(null);
@@ -259,6 +318,9 @@ export default function CampanasInformes() {
             <CardContent className="flex flex-wrap items-center gap-2">
               <Button variant="secondary" disabled={busy} onClick={() => void generarAhora(c.id)}>
                 Generar ahora
+              </Button>
+              <Button variant="outline" disabled={busy} onClick={() => abrirReproceso(c)}>
+                Reprocesar semana
               </Button>
               <Button variant="outline" onClick={() => abrirEdicion(c)}>
                 Editar
@@ -332,7 +394,7 @@ export default function CampanasInformes() {
                   <span className="text-muted-foreground">
                     {t.ruta} · {t.desde} a {t.hasta} · {t.estado === 'sin_datos' ? 'sin datos' : t.estado}
                     {t.horasFuera != null
-                      ? ` · ${t.horasFuera.toFixed(1)} h fuera sin defrost · ${Number(t.horasFueraTotal ?? 0).toFixed(1)} h fuera en total`
+                      ? ` · ${t.horasFuera.toFixed(1)} h fuera de rango · ${Number(t.horasDefrost ?? 0).toFixed(1)} h en defrost`
                       : ''}
                     {t.error ? ` · ${t.error}` : ''}
                   </span>
@@ -341,10 +403,11 @@ export default function CampanasInformes() {
             </ul>
             {superadmin && (
               <div className="space-y-3 border-t pt-3">
-                <p className="font-medium">Días retenidos (más de 5 h fuera de rango, sin defrost)</p>
+                <p className="font-medium">Días retenidos (más de 5 h fuera de rango)</p>
                 <p className="text-muted-foreground">
-                  No se publican al cliente. En Drive el día queda en blanco, pendiente de procesar.
-                  Desde aquí se puede reducir ese tiempo o bajar la temperatura del día y volver a generar.
+                  No se publican al cliente. El defrost no entra en esas horas. Se puede reducir el
+                  tiempo, bajar la temperatura, o publicar el día como está después de ver la vista
+                  previa.
                 </p>
                 {corrida.urgenteError && <p className="text-destructive">Aviso ZTRACK: {corrida.urgenteError}</p>}
                 {corrida.tareas.flatMap((t) =>
@@ -357,9 +420,8 @@ export default function CampanasInformes() {
                         <div key={key} className="space-y-2 rounded-md border p-3">
                           <p>
                             <span className="font-medium">{t.nombre}</span> · {d.dia} ·{' '}
-                            {Number(d.horas_fuera_rango ?? 0).toFixed(1)} h fuera sin defrost ·{' '}
-                            {Number(d.horas_defrost ?? 0).toFixed(1)} h defrost ·{' '}
-                            {Number(d.horas_fuera_total ?? 0).toFixed(1)} h fuera en total
+                            {Number(d.horas_fuera_rango ?? 0).toFixed(1)} h fuera de rango ·{' '}
+                            {Number(d.horas_defrost ?? 0).toFixed(1)} h en defrost
                           </p>
                           <div className="flex flex-wrap items-end gap-2">
                             <div>
@@ -428,6 +490,36 @@ export default function CampanasInformes() {
                               }}
                             >
                               Bajar temperatura
+                            </Button>
+                            <Button
+                              type="button"
+                              disabled={busy || ['pendiente', 'generando', 'enviando'].includes(corrida.estado)}
+                              onClick={() => {
+                                setBusy(true);
+                                setVista(null);
+                                setVistaAbierta(true);
+                                void vistaDiaCorrida(corrida.id, {
+                                  imei: t.imei,
+                                  codigo: t.codigo,
+                                  desde: t.desde,
+                                  dia: d.dia,
+                                })
+                                  .then((data) =>
+                                    setVista({
+                                      ...data,
+                                      imei: t.imei,
+                                      codigo: t.codigo,
+                                      desde: t.desde,
+                                    })
+                                  )
+                                  .catch((e) => {
+                                    setVistaAbierta(false);
+                                    setError(e instanceof Error ? e.message : 'No se pudo abrir la vista');
+                                  })
+                                  .finally(() => setBusy(false));
+                              }}
+                            >
+                              Vista previa
                             </Button>
                           </div>
                         </div>
@@ -655,6 +747,169 @@ export default function CampanasInformes() {
           </CardContent>
         </Card>
       )}
+      <Dialog
+        open={repro != null}
+        onOpenChange={(abierto) => {
+          if (!abierto) setRepro(null);
+        }}
+      >
+        <DialogContent className="max-h-[90vh] overflow-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {repro?.paso === 'clave' ? 'Clave del superadmin' : 'Semanas en Drive'}
+            </DialogTitle>
+            <DialogDescription>
+              {repro?.paso === 'clave'
+                ? 'La carpeta de cada semana marcada se manda a la papelera, se crea de nuevo y ahí se suben los informes. El aviso por correo no se reenvía.'
+                : `${repro?.cliente ?? ''}. Primero se detectan las carpetas de semana que ya existen.`}
+            </DialogDescription>
+          </DialogHeader>
+          {repro?.paso === 'lista' && (
+            <div className="space-y-2">
+              {repro.semanas.length === 0 && (
+                <p className="text-sm text-muted-foreground">
+                  {busy ? 'Detectando carpetas…' : 'No hay carpetas de semana para este cliente.'}
+                </p>
+              )}
+              {repro.semanas.map((s) => (
+                <label key={s.ruta} className="flex items-start gap-2 rounded-md border p-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={repro.elegidas.includes(s.ruta)}
+                    onChange={(e) =>
+                      setRepro((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              elegidas: e.target.checked
+                                ? [...prev.elegidas, s.ruta]
+                                : prev.elegidas.filter((r) => r !== s.ruta),
+                            }
+                          : prev
+                      )
+                    }
+                  />
+                  <span>
+                    <span className="font-medium">
+                      {s.mesCarpeta} / {s.semanaCarpeta}
+                    </span>
+                    <span className="block text-muted-foreground">
+                      {s.desde} a {s.hasta}
+                    </span>
+                  </span>
+                </label>
+              ))}
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setRepro(null)}>
+                  Cerrar
+                </Button>
+                <Button
+                  type="button"
+                  disabled={!repro.elegidas.length || busy}
+                  onClick={() => setRepro((prev) => (prev ? { ...prev, paso: 'clave', clave: '' } : prev))}
+                >
+                  Continuar
+                </Button>
+              </div>
+            </div>
+          )}
+          {repro?.paso === 'clave' && (
+            <div className="space-y-3">
+              <p className="text-sm">
+                {repro.elegidas.length === 1
+                  ? 'Se va a reprocesar 1 semana.'
+                  : `Se van a reprocesar ${repro.elegidas.length} semanas.`}
+              </p>
+              <div className="space-y-2">
+                <Label>Clave del superadmin</Label>
+                <Input
+                  type="password"
+                  autoComplete="current-password"
+                  value={repro.clave}
+                  onChange={(e) =>
+                    setRepro((prev) => (prev ? { ...prev, clave: e.target.value } : prev))
+                  }
+                />
+              </div>
+              {error && <p className="text-sm text-red-600">{error}</p>}
+              <p className="rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-950">
+                Se elimina la carpeta de Drive de esa semana y se vuelve a crear para subir los
+                archivos nuevos.
+              </p>
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setRepro((prev) => (prev ? { ...prev, paso: 'lista', clave: '' } : prev))}
+                >
+                  Volver
+                </Button>
+                <Button
+                  type="button"
+                  disabled={busy || !repro.clave.trim()}
+                  onClick={() => void confirmarReproceso()}
+                >
+                  Reprocesar
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={vistaAbierta} onOpenChange={setVistaAbierta}>
+        <DialogContent className="max-h-[90vh] overflow-auto sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Vista previa del día {vista?.dia ?? ''}</DialogTitle>
+            <DialogDescription>
+              {vista
+                ? `${vista.nombre}: ${vista.horasFuera.toFixed(1)} h fuera de rango y ${vista.horasDefrost.toFixed(1)} h en defrost. El defrost no se suma a las horas fuera de rango.`
+                : 'Cargando el día procesado…'}
+            </DialogDescription>
+          </DialogHeader>
+          {vista?.png && (
+            <img
+              alt={`Día ${vista.dia}`}
+              className="w-full rounded-md border"
+              src={`data:image/png;base64,${vista.png}`}
+            />
+          )}
+          {vista && vista.horasFuera > 5 && (
+            <p className="rounded-md border border-amber-500 bg-amber-50 p-3 text-sm text-amber-950">
+              Se está publicando un día con horas fuera de rango mayores a 5. El cliente verá este
+              día tal como está, sin reducir esas horas.
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setVistaAbierta(false)}>
+              Cerrar
+            </Button>
+            <Button
+              type="button"
+              disabled={!vista || !corrida || busy}
+              onClick={() => {
+                if (!vista || !corrida) return;
+                setBusy(true);
+                void ajustarDiaCorrida(corrida.id, {
+                  imei: vista.imei,
+                  codigo: vista.codigo,
+                  desde: vista.desde,
+                  dia: vista.dia,
+                  modo: 'autorizar',
+                })
+                  .then((siguiente) => {
+                    setCorrida(siguiente);
+                    setVistaAbierta(false);
+                  })
+                  .catch((e) => setError(e instanceof Error ? e.message : 'No se pudo procesar el día'))
+                  .finally(() => setBusy(false));
+              }}
+            >
+              Procesar
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

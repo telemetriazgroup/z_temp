@@ -8,10 +8,17 @@ import { getSmtpConfig } from '../smtpRepository.js';
 import { loadCurrentDispositivos } from '../dashboard/fleetStore.js';
 import { filterDispositivosForUser } from '../dashboard/snapshot.js';
 import { getDeviceNameByRowKey, tieneNombreEnOtraFamilia } from '../deviceNamesRepository.js';
-import { isSuperAdminUser } from '../usersRepository.js';
+import { authenticate, isSuperAdminUser } from '../usersRepository.js';
 import { drivePublicView } from '../driveCredentials.js';
 import { planCarpetas } from './cortesCampaña.js';
-import { archivarEnDrive, crearCarpetasCampaña, subirPdf } from './driveCarpetas.js';
+import {
+  archivarEnDrive,
+  crearCarpetasCampaña,
+  crearCarpetasDeCortes,
+  detectarSemanasDrive,
+  eliminarSemanasCampaña,
+  subirPdf,
+} from './driveCarpetas.js';
 import { generarInformeSync } from './generador.js';
 
 const UMBRAL_HORAS_FUERA = 5;
@@ -374,6 +381,83 @@ function persistRun(run) {
   saveRuns([...terminal.slice(-80), ...vivos]);
 }
 
+export async function detectarSemanasCampana(actor, id) {
+  if (!isSuperAdminUser(actor)) throw new Error('Solo el superadmin reprocesa una semana');
+  const campana = listRaw().find((c) => c.id === id);
+  if (!campana || !puedeVer(actor, campana)) throw new Error('Campaña no encontrada');
+  const rootId = drivePublicView().folderId;
+  if (!rootId) throw new Error('Falta la carpeta general de Drive');
+  const semanas = await detectarSemanasDrive({ cliente: campana.cliente, rootId });
+  return { cliente: campana.cliente, semanas };
+}
+
+export async function reprocesarSemanas(actor, id, body) {
+  if (!isSuperAdminUser(actor)) throw new Error('Solo el superadmin reprocesa una semana');
+  const clave = String(body?.clave ?? '');
+  if (!clave || !authenticate(actor.username, clave)) throw new Error('Clave de superadmin incorrecta');
+  const campana = listRaw().find((c) => c.id === id);
+  if (!campana || !puedeVer(actor, campana)) throw new Error('Campaña no encontrada');
+  const ocupada = listRuns().some(
+    (r) =>
+      r.campanaId === id && ['pendiente', 'generando', 'enviando', 'error_correo'].includes(r.estado)
+  );
+  if (ocupada) throw new Error('Esta campaña ya tiene una corrida en curso');
+  const rootId = drivePublicView().folderId;
+  if (!rootId) throw new Error('Falta la carpeta general de Drive');
+  const detectadas = await detectarSemanasDrive({ cliente: campana.cliente, rootId });
+  const porRuta = new Map(detectadas.map((s) => [s.ruta, s]));
+  const pedidas = Array.isArray(body?.semanas) ? body.semanas : [];
+  const cortes = [];
+  for (const item of pedidas) {
+    const ruta = String(item?.ruta ?? '').trim();
+    const corte = porRuta.get(ruta);
+    if (!corte) throw new Error(ruta ? `La carpeta ${ruta} ya no está en Drive` : 'Seleccione una semana');
+    cortes.push(corte);
+  }
+  if (!cortes.length) throw new Error('Seleccione al menos una semana');
+  const tareas = [];
+  for (const equipo of campana.equipos) {
+    for (const corte of cortes) {
+      tareas.push({
+        imei: equipo.imei,
+        codigo: equipo.codigo,
+        nombre: equipo.nombre,
+        desde: corte.desde,
+        hasta: corte.hasta,
+        ruta: corte.ruta,
+        mesCarpeta: corte.mesCarpeta,
+        semanaCarpeta: corte.semanaCarpeta,
+        estado: 'pendiente',
+        error: null,
+        archivo: null,
+        driveFileId: null,
+        carpetaId: null,
+        carpetaUrl: null,
+      });
+    }
+  }
+  const fechas = cortes.map((c) => c.desde).concat(cortes.map((c) => c.hasta)).sort();
+  const run = {
+    id: uid('run'),
+    campanaId: campana.id,
+    desde: fechas[0],
+    hasta: fechas[fechas.length - 1],
+    periodoClave: null,
+    manual: true,
+    reprocesar: true,
+    omitirCorreoCliente: true,
+    estado: 'pendiente',
+    tareas,
+    clienteCarpetaUrl: null,
+    mailMessageId: null,
+    mailError: null,
+    createdAt: new Date().toISOString(),
+  };
+  persistRun(run);
+  void tickCampanas();
+  return vistaCorrida(run, actor);
+}
+
 export async function lanzarCampana(actor, id) {
   const campana = listRaw().find((c) => c.id === id);
   if (!campana || !puedeVer(actor, campana)) throw new Error('Campaña no encontrada');
@@ -491,11 +575,47 @@ function nombrePdf(nombre, desde, hasta) {
   return `Informe_${base}_${desde}_${hasta}.pdf`;
 }
 
+function cortesDeTareas(run) {
+  const vistos = new Set();
+  const cortes = [];
+  for (const t of run.tareas ?? []) {
+    const key = `${t.mesCarpeta}|${t.semanaCarpeta}`;
+    if (!t.mesCarpeta || !t.semanaCarpeta || vistos.has(key)) continue;
+    vistos.add(key);
+    cortes.push({
+      mesCarpeta: t.mesCarpeta,
+      semanaCarpeta: t.semanaCarpeta,
+      desde: t.desde,
+      hasta: t.hasta,
+      ruta: t.ruta,
+    });
+  }
+  return cortes;
+}
+
 async function asegurarDestinos(run, campana) {
-  const falta = run.tareas.some((t) => !t.carpetaId);
-  if (!falta && run.clienteCarpetaUrl) return;
   const rootId = drivePublicView().folderId;
   if (!rootId) throw new Error('Falta la carpeta general de Drive');
+  if (run.reprocesar) {
+    const cortes = cortesDeTareas(run);
+    await eliminarSemanasCampaña({ cliente: campana.cliente, cortes, rootId });
+    const creadas = await crearCarpetasDeCortes({ cliente: campana.cliente, cortes, rootId });
+    run.clienteCarpetaUrl = creadas.clienteCarpetaUrl;
+    run.clienteCarpetaId = creadas.clienteCarpetaId;
+    const byKey = new Map(creadas.cortes.map((c) => [`${c.ruta}|${c.desde}`, c]));
+    for (const tarea of run.tareas) {
+      const corte = byKey.get(`${tarea.ruta}|${tarea.desde}`);
+      if (!corte) continue;
+      tarea.carpetaId = null;
+      tarea.archivosDrive = [];
+      tarea.driveFileId = null;
+      tarea.carpetaId = corte.carpetaId;
+      tarea.carpetaUrl = corte.carpetaUrl;
+    }
+    return;
+  }
+  const falta = run.tareas.some((t) => !t.carpetaId);
+  if (!falta && run.clienteCarpetaUrl) return;
   const creadas = await crearCarpetasCampaña({
     cliente: campana.cliente,
     desde: run.desde,
@@ -544,12 +664,12 @@ async function publicarResumen(run, campana) {
     if (t.estado !== 'subido') continue;
     const cur = porEquipo.get(`${t.codigo}|${t.imei}`) ?? {
       nombre: t.nombre,
-      horas_sin_defrost: 0,
-      horas_total: 0,
+      horas_fuera_rango: 0,
+      horas_defrost: 0,
       dias: 0,
     };
-    cur.horas_sin_defrost += Number(t.horasFuera || 0);
-    cur.horas_total += Number(t.horasFueraTotal || 0);
+    cur.horas_fuera_rango += Number(t.horasFuera || 0);
+    cur.horas_defrost += Number(t.horasDefrost || 0);
     cur.dias += (t.dias ?? []).filter((d) => !d.pendiente).length;
     porEquipo.set(`${t.codigo}|${t.imei}`, cur);
   }
@@ -558,8 +678,8 @@ async function publicarResumen(run, campana) {
   fs.mkdirSync(INFORMES_DIR, { recursive: true });
   const salida = path.join(INFORMES_DIR, `Resumen_${run.id}.pdf`);
   const specPath = path.join(INFORMES_DIR, `Resumen_${run.id}.json`);
-  const totalSin = filas.reduce((s, f) => s + f.horas_sin_defrost, 0);
-  const total = filas.reduce((s, f) => s + f.horas_total, 0);
+  const totalFuera = filas.reduce((s, f) => s + f.horas_fuera_rango, 0);
+  const totalDefrost = filas.reduce((s, f) => s + f.horas_defrost, 0);
   fs.writeFileSync(
     specPath,
     JSON.stringify({
@@ -568,8 +688,8 @@ async function publicarResumen(run, campana) {
       desde: run.desde,
       hasta: run.hasta,
       filas,
-      total_sin_defrost: totalSin,
-      total,
+      total_fuera_rango: totalFuera,
+      total_defrost: totalDefrost,
     })
   );
   await new Promise((resolve, reject) => {
@@ -600,7 +720,7 @@ async function avisarAdministradores(campana, run) {
   const { cfg, transporter } = transporterDe();
   const lineasFuera = pendientes.map(
     (d) =>
-      `- ${d.nombre} (${d.codigo}) ${d.dia}: ${Number(d.horas_fuera_rango).toFixed(1)} h fuera de rango sin defrost, ${Number(d.horas_defrost).toFixed(1)} h defrost, ${Number(d.horas_fuera_total).toFixed(1)} h fuera de rango en total`
+      `- ${d.nombre} (${d.codigo}) ${d.dia}: ${Number(d.horas_fuera_rango).toFixed(1)} h fuera de rango, ${Number(d.horas_defrost).toFixed(1)} h en defrost`
   );
   const lineasSin = sinDatos.map((t) => `- ${t.nombre} (${t.codigo}) ${t.desde} a ${t.hasta}`);
   const lineasError = errores.map((t) => `- ${t.nombre} (${t.codigo}) ${t.desde} a ${t.hasta}: ${t.error}`);
@@ -838,9 +958,12 @@ export async function ajustarDiaCorrida(actor, runId, body) {
     throw new Error('La corrida todavía se está procesando');
   }
   const dia = String(body?.dia ?? '');
-  const modo = body?.modo === 'temperatura' ? 'temperatura' : 'horas';
+  const modo = body?.modo === 'temperatura' ? 'temperatura' : body?.modo === 'autorizar' ? 'autorizar' : 'horas';
   const valor = Number(body?.valor);
-  if (!dia || !Number.isFinite(valor) || valor <= 0) throw new Error('Indique un valor mayor que cero');
+  if (!dia) throw new Error('Indique el día');
+  if (modo !== 'autorizar' && (!Number.isFinite(valor) || valor <= 0)) {
+    throw new Error('Indique un valor mayor que cero');
+  }
   if (modo === 'horas' && valor > UMBRAL_HORAS_FUERA) {
     throw new Error('Para publicar el día, las horas fuera de rango deben quedar en 5 o menos');
   }
@@ -851,11 +974,15 @@ export async function ajustarDiaCorrida(actor, runId, body) {
   const info = (tarea.dias ?? []).find((d) => d.dia === dia && d.pendiente);
   if (!info) throw new Error('Ese día no está pendiente de procesar');
   tarea.ajustes = (tarea.ajustes ?? []).filter((a) => a.dia !== dia);
-  tarea.ajustes.push({
-    dia,
-    bajar_c: modo === 'temperatura' ? valor : null,
-    horas_fuera_max: modo === 'horas' ? valor : null,
-  });
+  tarea.ajustes.push(
+    modo === 'autorizar'
+      ? { dia, autorizar_fuera: true }
+      : {
+          dia,
+          bajar_c: modo === 'temperatura' ? valor : null,
+          horas_fuera_max: modo === 'horas' ? valor : null,
+        }
+  );
   tarea.estado = 'pendiente';
   tarea.error = null;
   run.estado = 'pendiente';
@@ -864,6 +991,50 @@ export async function ajustarDiaCorrida(actor, runId, body) {
   persistRun(run);
   void tickCampanas();
   return vistaCorrida(run, actor);
+}
+
+export async function vistaDiaCorrida(actor, runId, body) {
+  if (!isSuperAdminUser(actor)) throw new Error('Solo el superadmin ve esta vista previa');
+  const run = listRuns().find((r) => r.id === runId);
+  if (!run) throw new Error('Corrida no encontrada');
+  const campana = listRaw().find((c) => c.id === run.campanaId);
+  if (!campana || !puedeVer(actor, campana)) throw new Error('Corrida no encontrada');
+  const dia = String(body?.dia ?? '');
+  const tarea = (run.tareas ?? []).find(
+    (t) => t.imei === body?.imei && t.codigo === body?.codigo && t.desde === body?.desde
+  );
+  if (!tarea || !dia) throw new Error('No se encontró ese día');
+  const dirId = `${run.id}-${tarea.codigo}-${tarea.imei}-${tarea.desde}`.replace(/[^a-zA-Z0-9_-]/g, '');
+  const dir = path.join(INFORMES_DIR, dirId);
+  if (!fs.existsSync(dir)) throw new Error('Ese día todavía no tiene un proceso guardado');
+  const datos = fs.readdirSync(dir).find((n) => n.startsWith('datos_completados_') && n.endsWith('.csv'));
+  const cfg = path.join(dir, 'config.json');
+  if (!datos || !fs.existsSync(cfg)) throw new Error('No hay datos procesados para mostrar la vista previa');
+  const payload = await new Promise((resolve, reject) => {
+    const child = spawn('python3', [path.join(ENGINE_DIR, 'vista_dia.py'), path.join(dir, datos), cfg, dia], {
+      cwd: ENGINE_DIR,
+    });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (b) => {
+      out += b.toString();
+    });
+    child.stderr.on('data', (b) => {
+      err += b.toString();
+    });
+    child.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error((err || out).trim() || `vista ${code}`))));
+  });
+  const vista = JSON.parse(String(payload).trim().split('\n').pop());
+  return {
+    dia,
+    nombre: tarea.nombre,
+    png: vista.png,
+    horasFuera: Number(vista.horas_fuera_rango || 0),
+    horasDefrost: Number(vista.horas_defrost || 0),
+    horasEnRango: Number(vista.horas_en_rango || 0),
+    horasSinDato: Number(vista.horas_sin_dato || 0),
+    estados: vista.estados ?? [],
+  };
 }
 
 export async function tickCampanas() {

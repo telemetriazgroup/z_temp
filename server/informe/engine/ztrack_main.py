@@ -38,7 +38,7 @@ from ztrack_core import (TEMP_MAX_VALIDA, TEMP_MIN_VALIDA, analisis_diario,
                          detectar_huecos, estadistica_regimen, horario_defrost,
                          intervalo_nominal, limpiar_temperaturas, mascara_defrost,
                          mascara_preparacion, normalizar_zona, pesos_tiempo,
-                         reconstruir_huecos, resumen_horario)
+                         reconstruir_huecos, inferir_huecos_en_rango, resumen_horario)
 from ztrack_i18n import get_textos, normalizar_idiomas
 from ztrack_informe import InformePDF, grafica_dia, quitar_telefonos
 
@@ -171,13 +171,32 @@ def procesar(ruta_csv, cfg, desde=None, hasta=None, nombre_override=None,
 
     filas_recon = 0
     if cfg["reconstruir"] and len(a_rellenar):
+        inferidos, idx_inf = inferir_huecos_en_rango(
+            df, a_rellenar, cfg["sensor_control"], banda, intervalo,
+            cfg["sensores_acotados_a_banda"],
+        )
+        if len(inferidos):
+            filas_recon += len(inferidos)
+            log(f"    huecos inferidos en rango={len(idx_inf)}  filas={len(inferidos)}")
+            df = (pd.concat([df, inferidos], ignore_index=True)
+                    .sort_values("fecha").reset_index(drop=True))
+            a_rellenar = a_rellenar.drop(index=idx_inf)
+            eventos = detectar_defrost(df,
+                                       cfg["defrost_umbral_inicio"],
+                                       cfg["defrost_umbral_fin"],
+                                       cfg["defrost_duracion_max_min"],
+                                       sensor_recuperacion=cfg["sensor_control"],
+                                       banda=banda)
+            mask = mascara_defrost(df["fecha"], eventos)
+            estad = estadistica_regimen(df, mask)
+    if cfg["reconstruir"] and len(a_rellenar):
         try:
             nuevos = reconstruir_huecos(df, a_rellenar, eventos, mask, intervalo,
                                         cfg["sensor_control"], cfg["tolerancia"],
                                         set_point, cfg["sensores_acotados_a_banda"],
                                         estad, cfg["semilla"])
-            filas_recon = len(nuevos)
-            log(f"    filas reconstruidas={filas_recon}")
+            filas_recon += len(nuevos)
+            log(f"    filas reconstruidas={len(nuevos)}")
             df = (pd.concat([df, nuevos], ignore_index=True)
                     .sort_values("fecha").reset_index(drop=True))
             eventos = detectar_defrost(df,
@@ -231,6 +250,14 @@ def procesar(ruta_csv, cfg, desde=None, hasta=None, nombre_override=None,
     resumen["pendiente"] = False
     if umbral not in (None, ""):
         resumen["pendiente"] = resumen["horas_fuera_rango"] > float(umbral)
+    autorizados = {
+        str(aj.get("dia"))
+        for aj in (cfg.get("ajustes_dia") or [])
+        if aj.get("autorizar_fuera") and aj.get("dia")
+    }
+    if autorizados and len(resumen):
+        marcas = pd.to_datetime(resumen["dia"]).dt.strftime("%Y-%m-%d")
+        resumen.loc[marcas.isin(autorizados), "pendiente"] = False
     n_pend = int(resumen["pendiente"].sum()) if len(resumen) else 0
     log(f"    dias analizados={len(resumen)}  "
         f"promedio horas en rango/dia={resumen['horas_en_rango'].mean():.2f} h  "

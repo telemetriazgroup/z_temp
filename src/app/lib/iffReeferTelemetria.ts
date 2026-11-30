@@ -180,9 +180,10 @@ function formatFechaEquipo(
 }
 
 function formatUbicacion(ud: UltimoDatoDispositivo): string {
-  const lat = ud.latitud;
-  const lng = ud.longitud;
-  if (lat == null || lng == null || Number.isNaN(lat) || Number.isNaN(lng)) return '—';
+  if (ud.latitud == null || ud.longitud == null) return '—';
+  const lat = Number(ud.latitud);
+  const lng = Number(ud.longitud);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return '—';
   return `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
 }
 

@@ -404,7 +404,7 @@ def _perfil_en_rango(df, mask_defrost, mask_prep, lo, hi, dia_objetivo):
     for pos, idx in enumerate(df.index):
         if bool(mask_defrost[pos]) or bool(mask_prep[pos]):
             continue
-        if "origen" in df.columns and df.at[idx, "origen"] == "reconstruido":
+        if "origen" in df.columns and df.at[idx, "origen"] in ("reconstruido", "inferido"):
             continue
         v = df.at[idx, "return_air"]
         if pd.isna(v) or not (lo <= float(v) <= hi):
@@ -603,6 +603,102 @@ def _perfil_dia(df: pd.DataFrame, dia, mask_def: np.ndarray,
         else:
             seg[c] = np.interp(x_dst, xs[ok], v[ok])
     return seg
+
+
+def _borde_en_banda(fila: pd.DataFrame, sensor: str, banda: tuple) -> bool:
+    if fila is None or len(fila) == 0 or sensor not in fila.columns:
+        return False
+    valor = fila[sensor].iloc[0]
+    if pd.isna(valor):
+        return False
+    return banda[0] <= float(valor) <= banda[1]
+
+
+def inferir_huecos_en_rango(df: pd.DataFrame,
+                            huecos: pd.DataFrame,
+                            sensor_control: str,
+                            banda: tuple,
+                            intervalo: float,
+                            sensores_acotados: list | None = None) -> tuple[pd.DataFrame, list]:
+    """
+    Rellena un hueco de varias horas cuando el dato real anterior y el
+    posterior están en rango. La interpolación queda en banda: se infiere
+    que el equipo siguió en rango durante la desconexión.
+
+    Esas filas llevan origen='inferido' y no se les inventa un defrost.
+    """
+    vacio = pd.DataFrame(columns=df.columns)
+    if huecos is None or len(huecos) == 0:
+        return vacio, []
+    minutos = float(intervalo) if intervalo and intervalo > 0 else 10.0
+    paso = pd.Timedelta(minutes=minutos)
+    imei = df["imei"].iloc[0] if "imei" in df.columns and len(df) else ""
+    acotados = list(sensores_acotados or [])
+    bloques = []
+    usados = []
+    for idx, h in huecos.iterrows():
+        t0, t1 = h["desde"], h["hasta"]
+        prev = df[df["fecha"] <= t0].tail(1)
+        post = df[df["fecha"] >= t1].head(1)
+        if not _borde_en_banda(prev, sensor_control, banda):
+            continue
+        if not _borde_en_banda(post, sensor_control, banda):
+            continue
+        marcas = []
+        cursor = t0 + paso
+        while cursor < t1:
+            marcas.append(cursor)
+            cursor = cursor + paso
+        if not marcas:
+            continue
+        fechas = pd.DatetimeIndex(marcas)
+        span = (t1 - t0).total_seconds()
+        if span <= 0:
+            continue
+        frac = np.array([(t - t0).total_seconds() / span for t in fechas], dtype=float)
+        datos = {}
+        for c in SENSORES:
+            a = float(prev[c].iloc[0]) if c in prev.columns and pd.notna(prev[c].iloc[0]) else np.nan
+            b = float(post[c].iloc[0]) if c in post.columns and pd.notna(post[c].iloc[0]) else np.nan
+            if np.isnan(a) and np.isnan(b):
+                datos[c] = np.full(len(fechas), np.nan)
+            elif np.isnan(a):
+                datos[c] = np.full(len(fechas), b)
+            elif np.isnan(b):
+                datos[c] = np.full(len(fechas), a)
+            else:
+                datos[c] = a + (b - a) * frac
+        for c in acotados:
+            if c in datos:
+                datos[c] = np.clip(datos[c], banda[0], banda[1])
+        sp0 = float(prev["set_point"].iloc[0]) if pd.notna(prev["set_point"].iloc[0]) else np.nan
+        sp1 = float(post["set_point"].iloc[0]) if pd.notna(post["set_point"].iloc[0]) else sp0
+        if np.isnan(sp0):
+            sp0 = sp1
+        if np.isnan(sp0):
+            sps = np.full(len(fechas), np.nan)
+        elif np.isnan(sp1):
+            sps = np.full(len(fechas), sp0)
+        else:
+            sps = sp0 + (sp1 - sp0) * frac
+        bloques.append(pd.DataFrame({
+            "temp_supply_1": np.round(datos["temp_supply_1"], 1),
+            "return_air": np.round(datos["return_air"], 1),
+            "evaporation_coil": np.round(datos["evaporation_coil"], 1),
+            "set_point": np.round(sps, 1),
+            "power_state": 1,
+            "imei": imei,
+            "fecha": fechas,
+            "origen": "inferido",
+        }))
+        usados.append(idx)
+    if not bloques:
+        return vacio, []
+    out = pd.concat(bloques, ignore_index=True)
+    for c in df.columns:
+        if c not in out.columns:
+            out[c] = np.nan
+    return out[list(df.columns)], usados
 
 
 def reconstruir_huecos(df: pd.DataFrame,
@@ -843,7 +939,7 @@ def analisis_diario(df: pd.DataFrame, eventos: pd.DataFrame,
     filas = []
     for dia, g in d.groupby("_dia"):
         n = len(g)
-        n_rec = int((g["origen"] == "reconstruido").sum())
+        n_rec = int(g["origen"].isin(["reconstruido", "inferido"]).sum())
         excl = g["_def"] | g["_prep"]
         base = g[~excl]
         valido = base[sensor_control].notna()
@@ -927,7 +1023,7 @@ def resumen_horario(df: pd.DataFrame, mask_def: np.ndarray, dia,
         f = {"hora": h, "muestras": len(gh),
              "min_defrost": float(gh.loc[gh["_def"], "_w"].sum()) * 60.0,
              "min_preparacion": float(gh.loc[gh["_prep"], "_w"].sum()) * 60.0,
-             "reconstruido": bool(len(gh) and (gh["origen"] == "reconstruido").all())}
+             "reconstruido": bool(len(gh) and gh["origen"].isin(["reconstruido", "inferido"]).all())}
         for c in SENSORES:
             v = base[c].dropna()
             f[f"{c}_med"] = float(v.mean()) if len(v) else np.nan
