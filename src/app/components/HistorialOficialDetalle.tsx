@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchBuscarDatosOficiales } from '../api/datosOficiales';
+import { fetchRegularizacion } from '../api/regularizacion';
 import {
   claveLectura,
   fetchLecturasEnVivo,
@@ -158,9 +159,9 @@ export function HistorialOficialDetalle({
   const [respuesta, setRespuesta] = useState<BuscarDatosOficialesResponse | null>(
     null
   );
+  const [puntosManuales, setPuntosManuales] = useState<DatoOficialHistorial[]>([]);
   useEffect(() => {
     if (!onMuestraReciente) return;
-  const [puntosManuales, setPuntosManuales] = useState<DatoOficialHistorial[]>([]);
     const datos = respuesta?.data?.datos ?? [];
     let best: DatoOficialHistorial | null = null;
     let bestTs = -Infinity;
@@ -528,8 +529,6 @@ export function HistorialOficialDetalle({
     return () => {
       cancelled = true;
     };
-    // Solo al cambiar equipo / zona de visualización
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     // Solo al cambiar equipo / zona de visualización, o al guardar una regularización
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [codigo, imei, displayTz.iana, aplicarVentana, recargaLecturas]);
