@@ -365,6 +365,7 @@ export function guardarGrupoAlerta(input) {
     throw error;
   }
   const previo = configDeGrupo(jid) || {};
+  const rowKeys = listaClaves(input?.rowKeys);
   const next = {
     jid,
     nombre: String(input?.nombre || previo.nombre || '').trim() || previo.nombre || jid,
@@ -372,6 +373,20 @@ export function guardarGrupoAlerta(input) {
     umbralFueraRango: umbralHoras(input?.umbralFueraRango, previo.umbralFueraRango ?? UMBRAL_FUERA_RANGO),
     umbralApagado: umbralHoras(input?.umbralApagado, previo.umbralApagado ?? UMBRAL_APAGADO),
     umbralFueraLinea: umbralHoras(input?.umbralFueraLinea, previo.umbralFueraLinea ?? UMBRAL_FUERA_LINEA),
+    segundaActiva: input?.segundaActiva === true,
+    umbralFueraRango2: umbralHoras(
+      input?.umbralFueraRango2,
+      previo.umbralFueraRango2 ?? input?.umbralFueraRango ?? previo.umbralFueraRango ?? UMBRAL_FUERA_RANGO
+    ),
+    umbralApagado2: umbralHoras(
+      input?.umbralApagado2,
+      previo.umbralApagado2 ?? input?.umbralApagado ?? previo.umbralApagado ?? UMBRAL_APAGADO
+    ),
+    umbralFueraLinea2: umbralHoras(
+      input?.umbralFueraLinea2,
+      previo.umbralFueraLinea2 ?? input?.umbralFueraLinea ?? previo.umbralFueraLinea ?? UMBRAL_FUERA_LINEA
+    ),
+    rowKeysSegunda: listaClaves(input?.rowKeysSegunda ?? previo.rowKeysSegunda).filter((k) => rowKeys.includes(k)),
     menciones: [
       ...new Set(
         (Array.isArray(input?.menciones) ? input.menciones : [])
@@ -379,12 +394,12 @@ export function guardarGrupoAlerta(input) {
           .filter((x) => x.includes('@'))
       ),
     ],
-    rowKeys: listaClaves(input?.rowKeys),
+    rowKeys,
     horaDesde: horaDesdeDe({ horaDesde: input?.horaDesde ?? previo.horaDesde }),
     horaHasta: horaHastaDe({ horaHasta: input?.horaHasta ?? previo.horaHasta }),
     participantes: Array.isArray(input?.participantes) ? input.participantes : previo.participantes || [],
     nombres: normalizarNombres(input?.nombres ?? previo.nombres),
-    alertasAutomaticas: alertasAutomaticasDe(input, previo, listaClaves(input?.rowKeys)),
+    alertasAutomaticas: alertasAutomaticasDe(input, previo, rowKeys),
     autorizadosAlertas: listaJids(input?.autorizadosAlertas ?? previo.autorizadosAlertas),
     updatedAt: new Date().toISOString(),
   };
@@ -418,6 +433,7 @@ export function mezclarGrupos(vivos) {
       umbralFueraRango: cfg?.umbralFueraRango ?? UMBRAL_FUERA_RANGO,
       umbralApagado: cfg?.umbralApagado ?? UMBRAL_APAGADO,
       umbralFueraLinea: cfg?.umbralFueraLinea ?? UMBRAL_FUERA_LINEA,
+      ...camposSegunda(cfg),
       menciones: cfg?.menciones || [],
       rowKeys: cfg?.rowKeys || [],
       alertasAutomaticas: alertasVisibles(cfg),
@@ -442,6 +458,7 @@ function grupoDesdeGuardado(g) {
     umbralFueraRango: g.umbralFueraRango ?? UMBRAL_FUERA_RANGO,
     umbralApagado: g.umbralApagado ?? UMBRAL_APAGADO,
     umbralFueraLinea: g.umbralFueraLinea ?? UMBRAL_FUERA_LINEA,
+    ...camposSegunda(g),
     menciones: g.menciones || [],
     rowKeys: g.rowKeys || [],
     alertasAutomaticas: alertasVisibles(g),
@@ -577,10 +594,32 @@ function avisarCoberturaAlDesarrollo({ avisos, imei, nombre, grupo, since, now }
   return true;
 }
 
-function umbralDe(cfg, kind) {
-  if (kind === 'apagado') return cfg.umbralApagado;
-  if (kind === 'fuera_linea') return Math.max(Number(cfg.umbralFueraLinea) || 0, 2);
-  return cfg.umbralFueraRango;
+function camposSegunda(g) {
+  const rowKeys = Array.isArray(g?.rowKeys) ? g.rowKeys : [];
+  const permitidas = new Set(rowKeys);
+  return {
+    segundaActiva: g?.segundaActiva === true,
+    umbralFueraRango2: umbralHoras(g?.umbralFueraRango2, g?.umbralFueraRango ?? UMBRAL_FUERA_RANGO),
+    umbralApagado2: umbralHoras(g?.umbralApagado2, g?.umbralApagado ?? UMBRAL_APAGADO),
+    umbralFueraLinea2: umbralHoras(g?.umbralFueraLinea2, g?.umbralFueraLinea ?? UMBRAL_FUERA_LINEA),
+    rowKeysSegunda: listaClaves(g?.rowKeysSegunda).filter((k) => permitidas.has(k)),
+  };
+}
+
+export function usaConfiguracionSegunda(cfg, rowKey) {
+  if (cfg?.segundaActiva !== true || !rowKey) return false;
+  return listaClaves(cfg.rowKeysSegunda).includes(rowKey);
+}
+
+/** La configuración 1 vale para todo el grupo. La 2 solo si está activa y el equipo está en su lista. */
+export function umbralDeEquipo(cfg, kind, rowKey) {
+  const segunda = usaConfiguracionSegunda(cfg, rowKey);
+  const apagado = segunda ? cfg.umbralApagado2 : cfg.umbralApagado;
+  const linea = segunda ? cfg.umbralFueraLinea2 : cfg.umbralFueraLinea;
+  const rango = segunda ? cfg.umbralFueraRango2 : cfg.umbralFueraRango;
+  if (kind === 'apagado') return apagado;
+  if (kind === 'fuera_linea') return Math.max(Number(linea) || 0, 2);
+  return rango;
 }
 
 function nombreLimpio(value) {
@@ -854,7 +893,7 @@ function armarAviso({ saludo, marcas, nombre, relato }) {
 async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kind }) {
   const rowKey = deviceRowKey(dispositivo);
   const claveEp = rowKey;
-  const umbral = umbralDe(cfg, kind);
+  const umbral = umbralDeEquipo(cfg, kind, rowKey);
   const equipo = equipoParaGrafica(dispositivo, indice);
   const nombre = nombreVisible(equipo.nombre);
   const verificado = await relatoParaGrupo(equipo, { alertaAutomatica: true }).catch(() => ({ texto: '' }));
@@ -1296,7 +1335,7 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
         }
       }
       if (alertaSuspendida(rowKey)) continue;
-      const umbral = umbralDe(cfg, condicion.kind);
+      const umbral = umbralDeEquipo(cfg, condicion.kind, rowKey);
       if (!enVentanaDeGrupo(cfg, now) || !(Number(horas) >= umbral)) continue;
       const claveEnvio = `${cfg.jid}|${rowKey}|${condicion.kind}`;
       const previoEnvio = avisos.enviados?.[claveEnvio];
@@ -1444,7 +1483,8 @@ export async function auditarAlertasGrupo(now = new Date()) {
         const ms = new Date(since).getTime();
         horas = Number.isFinite(ms) ? (now.getTime() - ms) / 3600000 : 0;
       }
-      const umbral = condicion ? umbralDe(cfg, condicion.kind) : null;
+      const umbral = condicion ? umbralDeEquipo(cfg, condicion.kind, rowKey) : null;
+      const configuracion = usaConfiguracionSegunda(cfg, rowKey) ? 2 : 1;
       const decision = decisionDeAlerta({
         condicion: condicion?.kind || null,
         horas,
@@ -1468,6 +1508,7 @@ export async function auditarAlertasGrupo(now = new Date()) {
         horas,
         horasTexto: horasTexto(horas),
         umbral,
+        configuracion,
         enviar: decision.enviar,
         pronto: decision.pronto,
         motivo: decision.motivo,

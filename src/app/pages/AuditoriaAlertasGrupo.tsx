@@ -14,6 +14,7 @@ interface FilaAlerta {
   titulo: string;
   horasTexto: string;
   umbral: number | null;
+  configuracion?: number;
   enviar: boolean;
   pronto: boolean;
   motivo: string;
@@ -207,7 +208,11 @@ export function AuditoriaAlertasGrupo() {
                     <div className="text-xs text-muted-foreground">{momento(fila.ultimoDato)}</div>
                   </td>
                   <td className="py-2 pr-3">
-                    <div>{fila.titulo}{fila.umbral != null ? ` · ${fila.horasTexto} / ${fila.umbral} h` : ''}</div>
+                    <div>
+                      {fila.titulo}
+                      {fila.umbral != null ? ` · ${fila.horasTexto} / ${fila.umbral} h` : ''}
+                      {fila.configuracion === 2 ? ' · configuración 2' : ''}
+                    </div>
                     <div className="text-xs text-muted-foreground">{fila.criterio}</div>
                   </td>
                   <td className="py-2 pr-3">

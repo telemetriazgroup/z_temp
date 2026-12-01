@@ -54,6 +54,11 @@ type GrupoWa = {
   umbralFueraRango: number;
   umbralApagado: number;
   umbralFueraLinea: number;
+  segundaActiva?: boolean;
+  umbralFueraRango2?: number;
+  umbralApagado2?: number;
+  umbralFueraLinea2?: number;
+  rowKeysSegunda?: string[];
   menciones: string[];
   nombres?: Record<string, string>;
   rowKeys: string[];
@@ -242,6 +247,14 @@ export default function WhatsAppAlertas() {
     patchGrupo(grupo.jid, {
       rowKeys: grupo.rowKeys.filter((x) => x !== clave),
       alertasAutomaticas: alertasDe(grupo).filter((x) => x !== clave),
+      rowKeysSegunda: (grupo.rowKeysSegunda || []).filter((x) => x !== clave),
+    });
+  }
+
+  function asignarConfig(grupo: GrupoWa, clave: string, segunda: boolean) {
+    const base = grupo.rowKeysSegunda || [];
+    patchGrupo(grupo.jid, {
+      rowKeysSegunda: segunda ? [...new Set([...base, clave])] : base.filter((x) => x !== clave),
     });
   }
 
@@ -587,40 +600,101 @@ export default function WhatsAppAlertas() {
                             />
                           </label>
                         </div>
-                        <div className="grid gap-2 sm:grid-cols-3">
-                          <label className="text-xs">
-                            Fuera de rango (horas)
-                            <Input
-                              type="number"
-                              min={1}
-                              max={24}
-                              className="mt-1"
-                              value={grupo.umbralFueraRango}
-                              onChange={(e) => patchGrupo(grupo.jid, { umbralFueraRango: Number(e.target.value) })}
+                        <div>
+                          <p className="text-xs font-medium">Configuración 1</p>
+                          <p className="mb-1 text-xs text-muted-foreground">
+                            Es la que usan todos los equipos del grupo, salvo los que pase a la configuración 2.
+                          </p>
+                          <div className="grid gap-2 sm:grid-cols-3">
+                            <label className="text-xs">
+                              Fuera de rango (horas)
+                              <Input
+                                type="number"
+                                min={1}
+                                max={24}
+                                className="mt-1"
+                                value={grupo.umbralFueraRango}
+                                onChange={(e) => patchGrupo(grupo.jid, { umbralFueraRango: Number(e.target.value) })}
+                              />
+                            </label>
+                            <label className="text-xs">
+                              Apagado (horas)
+                              <Input
+                                type="number"
+                                min={1}
+                                max={24}
+                                className="mt-1"
+                                value={grupo.umbralApagado}
+                                onChange={(e) => patchGrupo(grupo.jid, { umbralApagado: Number(e.target.value) })}
+                              />
+                            </label>
+                            <label className="text-xs">
+                              Fuera de línea (horas)
+                              <Input
+                                type="number"
+                                min={1}
+                                max={24}
+                                className="mt-1"
+                                value={grupo.umbralFueraLinea}
+                                onChange={(e) => patchGrupo(grupo.jid, { umbralFueraLinea: Number(e.target.value) })}
+                              />
+                            </label>
+                          </div>
+                        </div>
+                        <div>
+                          <label className="flex items-center gap-2 text-sm">
+                            <input
+                              type="checkbox"
+                              checked={grupo.segundaActiva === true}
+                              onChange={(e) => patchGrupo(grupo.jid, { segundaActiva: e.target.checked })}
                             />
+                            Activar segunda configuración
                           </label>
-                          <label className="text-xs">
-                            Apagado (horas)
-                            <Input
-                              type="number"
-                              min={1}
-                              max={24}
-                              className="mt-1"
-                              value={grupo.umbralApagado}
-                              onChange={(e) => patchGrupo(grupo.jid, { umbralApagado: Number(e.target.value) })}
-                            />
-                          </label>
-                          <label className="text-xs">
-                            Fuera de línea (horas)
-                            <Input
-                              type="number"
-                              min={1}
-                              max={24}
-                              className="mt-1"
-                              value={grupo.umbralFueraLinea}
-                              onChange={(e) => patchGrupo(grupo.jid, { umbralFueraLinea: Number(e.target.value) })}
-                            />
-                          </label>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Apagada, solo existe la configuración 1. Activada, puede dejar unos equipos en{' '}
+                            {grupo.umbralFueraRango} h fuera de rango y otros en{' '}
+                            {grupo.umbralFueraRango2 ?? grupo.umbralFueraRango} h.
+                          </p>
+                          {grupo.segundaActiva === true && (
+                            <div className="mt-2">
+                              <p className="text-xs font-medium">Configuración 2</p>
+                              <div className="mt-1 grid gap-2 sm:grid-cols-3">
+                                <label className="text-xs">
+                                  Fuera de rango (horas)
+                                  <Input
+                                    type="number"
+                                    min={1}
+                                    max={24}
+                                    className="mt-1"
+                                    value={grupo.umbralFueraRango2 ?? grupo.umbralFueraRango}
+                                    onChange={(e) => patchGrupo(grupo.jid, { umbralFueraRango2: Number(e.target.value) })}
+                                  />
+                                </label>
+                                <label className="text-xs">
+                                  Apagado (horas)
+                                  <Input
+                                    type="number"
+                                    min={1}
+                                    max={24}
+                                    className="mt-1"
+                                    value={grupo.umbralApagado2 ?? grupo.umbralApagado}
+                                    onChange={(e) => patchGrupo(grupo.jid, { umbralApagado2: Number(e.target.value) })}
+                                  />
+                                </label>
+                                <label className="text-xs">
+                                  Fuera de línea (horas)
+                                  <Input
+                                    type="number"
+                                    min={1}
+                                    max={24}
+                                    className="mt-1"
+                                    value={grupo.umbralFueraLinea2 ?? grupo.umbralFueraLinea}
+                                    onChange={(e) => patchGrupo(grupo.jid, { umbralFueraLinea2: Number(e.target.value) })}
+                                  />
+                                </label>
+                              </div>
+                            </div>
+                          )}
                         </div>
                         <div>
                           <p className="text-xs font-medium mb-1">Etiquetar en el mensaje</p>
@@ -795,6 +869,17 @@ export default function WhatsAppAlertas() {
                                   onChange={() => quitarEquipo(grupo, clave)}
                                 />
                                 <span className="min-w-0 flex-1 truncate">{etiquetaDe(clave)}</span>
+                                {grupo.segundaActiva === true && (
+                                  <select
+                                    className="h-7 shrink-0 rounded border bg-background px-1 text-[11px]"
+                                    aria-label="Configuración de alerta"
+                                    value={(grupo.rowKeysSegunda || []).includes(clave) ? '2' : '1'}
+                                    onChange={(e) => asignarConfig(grupo, clave, e.target.value === '2')}
+                                  >
+                                    <option value="1">Config. 1 · {grupo.umbralFueraRango} h</option>
+                                    <option value="2">Config. 2 · {grupo.umbralFueraRango2 ?? grupo.umbralFueraRango} h</option>
+                                  </select>
+                                )}
                                 <label className="flex shrink-0 items-center gap-1">
                                   <input
                                     type="checkbox"
@@ -816,6 +901,17 @@ export default function WhatsAppAlertas() {
                                     onChange={() => quitarEquipo(grupo, clave)}
                                   />
                                   <span className="min-w-0 flex-1 truncate">{etiquetaDe(clave, d)}</span>
+                                  {grupo.segundaActiva === true && (
+                                    <select
+                                      className="h-7 shrink-0 rounded border bg-background px-1 text-[11px]"
+                                      aria-label="Configuración de alerta"
+                                      value={(grupo.rowKeysSegunda || []).includes(clave) ? '2' : '1'}
+                                      onChange={(e) => asignarConfig(grupo, clave, e.target.value === '2')}
+                                    >
+                                      <option value="1">Config. 1 · {grupo.umbralFueraRango} h</option>
+                                      <option value="2">Config. 2 · {grupo.umbralFueraRango2 ?? grupo.umbralFueraRango} h</option>
+                                    </select>
+                                  )}
                                   <label className="flex shrink-0 items-center gap-1">
                                     <input
                                       type="checkbox"
@@ -846,7 +942,10 @@ export default function WhatsAppAlertas() {
                           </div>
                           <p className="mt-1 text-[11px] text-muted-foreground">
                             {grupo.rowKeys.length} equipo(s) en el grupo ·{' '}
-                            {alertasDe(grupo).filter((k) => grupo.rowKeys.includes(k)).length} con alerta automática.
+                            {alertasDe(grupo).filter((k) => grupo.rowKeys.includes(k)).length} con alerta automática
+                            {grupo.segundaActiva === true
+                              ? ` · ${(grupo.rowKeysSegunda || []).filter((k) => grupo.rowKeys.includes(k)).length} en configuración 2`
+                              : ''}.
                           </p>
                         </div>
                         <Button onClick={() => guardarGrupo(grupo)}>Guardar este grupo</Button>

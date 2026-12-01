@@ -36,6 +36,8 @@ interface Props {
   mostrarControl?: boolean;
   /** Mostrar análisis de telemetría. Default false. */
   mostrarAnalisis?: boolean;
+  recargaLecturas?: number;
+  onRegularizado?: () => void;
 }
 
 export function EquipoDetalleIffLayout({
@@ -49,6 +51,8 @@ export function EquipoDetalleIffLayout({
   onVerEventoEnGrafica,
   mostrarControl = false,
   mostrarAnalisis = false,
+  recargaLecturas = 0,
+  onRegularizado,
 }: Props) {
   const ud = dispositivo.ultimo_dato;
   const powerOn = dispositivo.power_state_texto === 'on';
@@ -95,6 +99,11 @@ export function EquipoDetalleIffLayout({
               {dispositivo.en_defrost === true && (
                 <Badge variant="secondary">Defrost activo</Badge>
               )}
+              <MarcaRegularizacion at={dispositivo.regularizacion?.at} />
+              <RegularizacionEquipo
+                dispositivo={dispositivo}
+                onActualizado={onRegularizado ?? (() => {})}
+              />
               {tieneUbicacion && onMapa && (
                 <Button variant="ghost" size="sm" className="h-7 px-2" onClick={onMapa}>
                   <MapPin className="h-4 w-4 mr-1" />
@@ -168,6 +177,7 @@ export function EquipoDetalleIffLayout({
                 embedded
                 focusRango={historialFocus}
                 zonaHoraria={dispositivo.zona_horaria}
+                recargaLecturas={recargaLecturas}
               />
               {dispositivo.codigo != null && mostrarAnalisis && (
                 <AnalisisTelemetriaPanel
@@ -192,6 +202,7 @@ export function EquipoDetalleIffLayout({
             embedded
             focusRango={historialFocus}
             zonaHoraria={dispositivo.zona_horaria}
+            recargaLecturas={recargaLecturas}
           />
           {dispositivo.codigo != null && mostrarAnalisis && (
             <AnalisisTelemetriaPanel

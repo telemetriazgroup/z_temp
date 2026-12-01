@@ -688,11 +688,6 @@ export default function EquipoDetalle() {
               {dispositivo.en_defrost === true && (
                 <Badge variant="secondary">Defrost</Badge>
               )}
-              {tieneUbicacion && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 px-2"
               <MarcaRegularizacion at={dispositivo.regularizacion?.at} />
               <RegularizacionEquipo dispositivo={dispositivo} onActualizado={alRegularizar} />
               {tieneUbicacion && (
@@ -845,6 +840,11 @@ export default function EquipoDetalle() {
             zonaHoraria={dispositivo.zona_horaria}
             onMuestraReciente={onMuestraReciente}
             recargaLecturas={recargaLecturas}
+          />
+          {puedeMostrarAnalisis && dispositivo.codigo != null && (
+            <AnalisisTelemetriaPanel
+              imei={dispositivo.imei}
+              codigo={dispositivo.codigo}
               nombreContenedor={tituloPrincipal}
               setPointInicial={dispositivo.ultimo_dato?.set_point ?? null}
               onVerEnGraficaPrincipal={verEventoEnGraficaPrincipal}
