@@ -44,7 +44,14 @@ export function textoRecuperacionGrupo({ kind, horas, desde, hasta, ahora, agrad
  * La misma regla con la que el asistente avisa o se queda callado.
  * `pronto` es cuando ya pasó tres cuartos del umbral.
  */
-export function decisionDeAlerta({ condicion, horas, umbral, enVentana, yaEnviado, suspendida }) {
+export function decisionDeAlerta({ condicion, horas, umbral, enVentana, yaEnviado, suspendida, graficaEnRango }) {
+  if (graficaEnRango) {
+    return {
+      enviar: false,
+      pronto: false,
+      motivo: 'La gráfica de 12 h muestra que el retorno volvió a rango. No se avisa el episodio anterior.',
+    };
+  }
   if (suspendida) {
     return { enviar: false, pronto: false, motivo: 'La alerta de este equipo está suspendida.' };
   }

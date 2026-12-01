@@ -312,6 +312,26 @@ export function reconcileEpisodeReference(episode, datos, now = new Date(), rang
   return { since: episode.since, resetUmbrales: false };
 }
 
+/**
+ * Horas que sí corresponden antes de avisar.
+ * Si en las muestras el retorno volvió a la banda, el episodio guardado no sigue corriendo:
+ * se cuenta desde la salida actual. Si la última muestra ya está en rango, no hay episodio.
+ * Si toda la ventana sigue fuera y no hubo vuelta, se conserva el inicio guardado.
+ */
+export function sinceFueraCorregido({ guardado = null, datos, now = new Date(), rangoOpts = null }) {
+  const resolved = resolveAlertOutOfRangeSince(datos, now, rangoOpts);
+  if (!guardado) {
+    return { since: resolved, enRango: resolved == null, corregido: resolved != null };
+  }
+  const rec = reconcileEpisodeReference({ since: guardado }, datos, now, rangoOpts);
+  if (rec == null) return { since: null, enRango: true, corregido: true };
+  return {
+    since: rec.since,
+    enRango: false,
+    corregido: rec.since !== guardado,
+  };
+}
+
 export async function fetchHistorialRango(codigo, imei, fechaInicial, fechaFinal) {
   let url = buildHistorialUrl(codigo, imei);
   const params = new URLSearchParams({

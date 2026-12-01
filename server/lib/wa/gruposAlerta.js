@@ -10,7 +10,8 @@ import { deviceRowKey } from '../telemetry.js';
 import { isEquipoApagado } from '../powerState.js';
 import {
   effectiveEnRangoAlertaFromDispositivo,
-  resolveAlertOutOfRangeSince,
+  fetchHistorialUltimasHoras,
+  sinceFueraCorregido,
 } from '../historicalTelemetry.js';
 import { lecturasDesde } from '../lecturas/recientes.js';
 import { ajusteDefrostAlerta } from '../analisis/defrostAlerta.js';
@@ -546,9 +547,20 @@ function condicionDe(dispositivo, now) {
   return null;
 }
 
-/** Inicio real del fuera de rango con las lecturas ya guardadas. No llama a la API. */
-async function inicioFueraLocal(dispositivo, now) {
-  if (!dispositivo?.imei || !dispositivo?.codigo) return null;
+/** La misma serie de 12 h que se grafica. Si no hay API, las lecturas guardadas. */
+async function muestrasDeGrafica(dispositivo, now) {
+  const opts = resolveRangoOptsForDevice(deviceRowKey(dispositivo));
+  const conCodigo = (rows) =>
+    (rows || []).map((row) =>
+      row != null && row.codigo == null ? { ...row, codigo: dispositivo.codigo } : row
+    );
+  try {
+    const hist = await fetchHistorialUltimasHoras(dispositivo.codigo, dispositivo.imei, 12, now);
+    const datos = conCodigo(hist?.datos);
+    if (datos.length >= 2) return { datos, opts };
+  } catch {
+    /* sin API: se usan las lecturas ya guardadas */
+  }
   try {
     const after = new Date(now.getTime() - 14 * 60 * 60 * 1000).toISOString();
     const local = await lecturasDesde({
@@ -556,17 +568,22 @@ async function inicioFueraLocal(dispositivo, now) {
       imei: dispositivo.imei,
       after,
     });
-    const datos = (local.datos || []).map((row) =>
-      row != null && row.codigo == null ? { ...row, codigo: dispositivo.codigo } : row
-    );
-    return resolveAlertOutOfRangeSince(
-      datos,
-      now,
-      resolveRangoOptsForDevice(deviceRowKey(dispositivo))
-    );
+    const datos = conCodigo(local.datos);
+    if (datos.length) return { datos, opts };
   } catch {
-    return null;
+    /* sin lecturas locales */
   }
+  return { datos: null, opts };
+}
+
+/**
+ * No se avisa con las horas guardadas si la gráfica muestra que el retorno
+ * volvió a rango. El tramo que cuenta es el que sigue abierto.
+ */
+async function anclarFueraDeRango(dispositivo, now, guardado) {
+  const { datos, opts } = await muestrasDeGrafica(dispositivo, now);
+  if (!datos) return { since: guardado || null, enRango: false, corregido: false };
+  return sinceFueraCorregido({ guardado, datos, now, rangoOpts: opts });
 }
 
 function tituloEvento(kind) {
@@ -896,6 +913,17 @@ async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kin
   const umbral = umbralDeEquipo(cfg, kind, rowKey);
   const equipo = equipoParaGrafica(dispositivo, indice);
   const nombre = nombreVisible(equipo.nombre);
+  if (kind === 'fuera_rango') {
+    const guardado = avisos.episodios?.[claveEp]?.since || null;
+    const ancla = await anclarFueraDeRango(dispositivo, now, guardado);
+    const ms = ancla.since ? new Date(ancla.since).getTime() : NaN;
+    const horasGrafica = Number.isFinite(ms) ? (now.getTime() - ms) / 3600000 : 0;
+    if (ancla.enRango || !(horasGrafica >= umbral)) {
+      if (ancla.since) avisos.episodios[claveEp] = { kind, since: ancla.since };
+      else delete avisos.episodios[claveEp];
+      return false;
+    }
+  }
   const verificado = await relatoParaGrupo(equipo, { alertaAutomatica: true }).catch(() => ({ texto: '' }));
   const horasReales = Number(verificado.horasEvento);
   const eventoOk = verificado.kindEvento === kind && Number.isFinite(horasReales) && horasReales >= umbral;
@@ -1317,19 +1345,32 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
       } else {
         const motor = episodes[rowKey];
         const previo = avisos.episodios[claveEp];
-        if (motor?.kind === condicion.kind && motor.since) since = motor.since;
-        else if (previo?.kind === condicion.kind && previo.since) since = previo.since;
-        else if (condicion.kind === 'fuera_rango') since = (await inicioFueraLocal(dispositivo, now)) || now.toISOString();
-        else since = now.toISOString();
-        const ms = new Date(since).getTime();
-        horas = Number.isFinite(ms) ? (now.getTime() - ms) / 3600000 : 0;
-        if (condicion.kind === 'fuera_rango' && since) {
+        const guardado =
+          (motor?.kind === condicion.kind && motor.since) ||
+          (previo?.kind === condicion.kind && previo.since) ||
+          null;
+        let graficaEnRango = false;
+        if (condicion.kind === 'fuera_rango') {
+          const ancla = await anclarFueraDeRango(dispositivo, now, guardado);
+          graficaEnRango = ancla.enRango === true;
+          since = graficaEnRango ? null : ancla.since || guardado || now.toISOString();
+        } else {
+          since = guardado || now.toISOString();
+        }
+        const ms = since ? new Date(since).getTime() : NaN;
+        horas = graficaEnRango || !Number.isFinite(ms) ? 0 : (now.getTime() - ms) / 3600000;
+        if (condicion.kind === 'fuera_rango' && since && !graficaEnRango) {
           const aj = await ajusteDefrostAlerta(dispositivo, since, now).catch(() => null);
           if (aj?.pausar) continue;
           if (aj && !aj.falso && aj.horasQuitar > 0) horas = Math.max(0, horas - aj.horasQuitar);
           if (aj && !aj.falso && aj.fueraDesde && aj.fueraDesde !== since) since = aj.fueraDesde;
         }
-        if (!previo || previo.kind !== condicion.kind || previo.since !== since) {
+        if (graficaEnRango) {
+          if (previo) {
+            delete avisos.episodios[claveEp];
+            cambio = true;
+          }
+        } else if (!previo || previo.kind !== condicion.kind || previo.since !== since) {
           avisos.episodios[claveEp] = { kind: condicion.kind, since };
           cambio = true;
         }
@@ -1452,7 +1493,7 @@ function criterioDe(kind) {
   }
   if (kind === 'apagado') return 'El equipo figura apagado. Avisa al cumplir el umbral de apagado.';
   if (kind === 'fuera_rango') {
-    return 'El retorno está fuera de la banda. Un deshielo de hasta 2 h se descuenta al momento de enviar. Avisa al cumplir el umbral de fuera de rango.';
+    return 'El retorno está fuera de la banda. Antes de avisar se revisa la gráfica de 12 h: las horas cuentan desde la última vez que el retorno volvió a rango. Un deshielo de hasta 2 h se descuenta. Avisa al cumplir el umbral.';
   }
   return 'El enlace es reciente y no hay apagado ni salida de rango. No corresponde alerta.';
 }
@@ -1473,15 +1514,23 @@ export async function auditarAlertasGrupo(now = new Date()) {
       const condicion = dispositivo ? condicionDe(dispositivo, now) : null;
       let horas = condicion?.horas ?? null;
       let since = condicion?.since || null;
+      let graficaEnRango = false;
       if (condicion && condicion.kind !== 'fuera_linea') {
         const motor = episodes[rowKey];
         const previo = avisos.episodios?.[rowKey];
-        if (motor?.kind === condicion.kind && motor.since) since = motor.since;
-        else if (previo?.kind === condicion.kind && previo.since) since = previo.since;
-        else if (condicion.kind === 'fuera_rango') since = (await inicioFueraLocal(dispositivo, now)) || now.toISOString();
-        else since = now.toISOString();
-        const ms = new Date(since).getTime();
-        horas = Number.isFinite(ms) ? (now.getTime() - ms) / 3600000 : 0;
+        const guardado =
+          (motor?.kind === condicion.kind && motor.since) ||
+          (previo?.kind === condicion.kind && previo.since) ||
+          null;
+        if (condicion.kind === 'fuera_rango') {
+          const ancla = await anclarFueraDeRango(dispositivo, now, guardado);
+          graficaEnRango = ancla.enRango === true;
+          since = graficaEnRango ? null : ancla.since || guardado || now.toISOString();
+        } else {
+          since = guardado || now.toISOString();
+        }
+        const ms = since ? new Date(since).getTime() : NaN;
+        horas = graficaEnRango || !Number.isFinite(ms) ? 0 : (now.getTime() - ms) / 3600000;
       }
       const umbral = condicion ? umbralDeEquipo(cfg, condicion.kind, rowKey) : null;
       const configuracion = usaConfiguracionSegunda(cfg, rowKey) ? 2 : 1;
@@ -1494,6 +1543,7 @@ export async function auditarAlertasGrupo(now = new Date()) {
           ? !puedeAvisarDeNuevo(avisos.enviados?.[`${cfg.jid}|${rowKey}|${condicion.kind}`], now)
           : false,
         suspendida: alertaSuspendida(rowKey),
+        graficaEnRango,
       });
       filas.push({
         jid: cfg.jid,
