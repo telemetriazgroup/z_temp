@@ -21,6 +21,19 @@ import { listGruposEquipos } from '../gruposEquiposRepository.js';
 import { loadCurrentDispositivos } from '../dashboard/fleetStore.js';
 import { fechaCorta, graficaHoras, imagenDatosRelevantes } from './consultaEquipo.js';
 import { temperaturaCajaValida } from '../lecturasValidas.js';
+import { computeRangoLimites } from '../rangoTemperatura.js';
+import {
+  SILENCIO_MS,
+  bordeUsado,
+  clasificarTendencia,
+  decidirSeguimiento,
+  distanciaAlBorde,
+  horaLimaCorta,
+  notaDecision,
+  reconocerAtencion,
+  textoContinuacion,
+  tocaRevisar,
+} from './asistenteLogica.js';
 import { horaConversada, relatoParaGrupo } from './analisisChat.js';
 import { decisionDeAlerta, horasTexto, marcaCobertura, textoCoberturaInestable, textoRecuperacionGrupo } from './cobertura.js';
 import { charlaMs, leerAjustesWa } from './ajustes.js';
@@ -106,12 +119,6 @@ export function puedeAvisarDeNuevo(previo, now = new Date()) {
   return now.getTime() - marca.ms >= ESPERA_ENTRE_ALERTAS_MS;
 }
 
-function esperaCumplida(previo, now = new Date()) {
-  const marca = marcaEnvio(previo);
-  if (!marca) return true;
-  return now.getTime() - marca.ms >= ESPERA_ENTRE_ALERTAS_MS;
-}
-
 function asegurarCola(avisos) {
   if (!Array.isArray(avisos.cola)) avisos.cola = [];
   return avisos.cola;
@@ -142,6 +149,7 @@ function enviosAbiertosDe(avisos, jid, rowKey) {
       kind: clave.slice(prefijo.length),
       since: previo.since || previo.at || null,
       menciones: Array.isArray(previo.menciones) ? previo.menciones : [],
+      huboRespuesta: previo.huboRespuesta === true,
     });
   }
   return out;
@@ -151,6 +159,62 @@ function horasEntre(since, now) {
   const ms = new Date(since || 0).getTime();
   if (!Number.isFinite(ms) || ms <= 0) return null;
   return (now.getTime() - ms) / 3600000;
+}
+
+function cajaDe(dispositivo) {
+  const d = dispositivo?.ultimo_dato || {};
+  const ret = temperaturaCajaValida(d.return_air);
+  const sup = temperaturaCajaValida(d.temp_supply_1);
+  const set = Number(d.set_point);
+  const setOk = Number.isFinite(set) ? set : null;
+  const rango = computeRangoLimites(setOk, resolveRangoOptsForDevice(deviceRowKey(dispositivo)));
+  return {
+    ret,
+    sup,
+    set: setOk,
+    min: rango?.min ?? null,
+    max: rango?.max ?? null,
+    distancia: rango ? distanciaAlBorde(ret, rango.min, rango.max) : null,
+    borde: rango ? bordeUsado(ret, rango.min, rango.max) : null,
+  };
+}
+
+function guardarIdMensaje(clave, id) {
+  if (!clave || !id) return;
+  const avisos = leerAvisos();
+  const previo = avisos.enviados?.[clave];
+  if (!previo || typeof previo !== 'object') return;
+  previo.mensajeId = id;
+  guardarAvisos(avisos);
+}
+
+async function muestrasRetorno(dispositivo, now) {
+  if (!dispositivo?.imei || !dispositivo?.codigo) return [];
+  const after = new Date(now.getTime() - 40 * 60 * 1000).toISOString();
+  const local = await lecturasDesde({
+    codigo: dispositivo.codigo,
+    imei: dispositivo.imei,
+    after,
+  }).catch(() => ({ datos: [] }));
+  const out = [];
+  for (const row of local.datos || []) {
+    if (row?.en_defrost === true) continue;
+    const ret = temperaturaCajaValida(row.return_air ?? row.return);
+    const t = new Date(row.created_at || row.fecha || 0).getTime();
+    if (ret == null || !Number.isFinite(t)) continue;
+    out.push({ t, ret });
+  }
+  return out;
+}
+
+function anotarDecision({ dispositivo, nombre, texto }) {
+  return registrarSeguimientoAlerta({
+    rowKey: deviceRowKey(dispositivo),
+    imei: dispositivo?.imei,
+    codigo: dispositivo?.codigo,
+    nombre,
+    texto,
+  }).catch((e) => console.warn('[wa-grupo] asistente', e.message));
 }
 
 function estadoActualDe(dispositivo) {
@@ -401,6 +465,21 @@ function guardarAvisos(avisos) {
   const fresco = readJson(AVISOS, {});
   if (fresco.suspendidos) avisos.suspendidos = fresco.suspendidos;
   if (fresco.graves) avisos.graves = { ...avisos.graves, ...fresco.graves };
+  if (fresco.enviados && avisos.enviados) {
+    for (const [clave, previo] of Object.entries(fresco.enviados)) {
+      const actual = avisos.enviados[clave];
+      if (!actual || typeof actual !== 'object' || !previo || typeof previo !== 'object') continue;
+      if (previo.mensajeId && !actual.mensajeId) actual.mensajeId = previo.mensajeId;
+      const silencioNuevo = previo.silencioHasta && previo.silencioHasta !== actual.silencioCumplido
+        ? new Date(previo.silencioHasta).getTime()
+        : 0;
+      const silencioActual = new Date(actual.silencioHasta || 0).getTime();
+      if (silencioNuevo > silencioActual) {
+        actual.silencioHasta = previo.silencioHasta;
+        actual.huboRespuesta = true;
+      }
+    }
+  }
   writeJson(AVISOS, avisos);
 }
 
@@ -788,12 +867,28 @@ async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kin
     await correoSinGrafica({ dispositivo, kind, horas, since }).catch((e) => console.warn('[wa-grupo] correo', e.message));
     return false;
   }
-  avisos.enviados[`${cfg.jid}|${rowKey}|${kind}`] = {
+  const caja = cajaDe(dispositivo);
+  const claveEnvio = `${cfg.jid}|${rowKey}|${kind}`;
+  avisos.enviados[claveEnvio] = {
     at: now.toISOString(),
     abierto: true,
     since,
     horas,
     menciones,
+    nombre,
+    ultimoAvisoAt: now.toISOString(),
+    ultimaGraficaAt: now.toISOString(),
+    esperas: 0,
+    proximaRevision: null,
+    silencioHasta: null,
+    huboRespuesta: false,
+    retornoAviso: caja.ret,
+    suministroAviso: caja.sup,
+    setAviso: caja.set,
+    distanciaAviso: caja.distancia,
+    distanciaEspera: null,
+    borde: caja.borde,
+    mensajeId: null,
   };
   avisos.abiertos[rowKey] = kind;
   await registrarSeguimientoAlerta({
@@ -830,6 +925,7 @@ async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kin
     tipo: 'alerta_grupo',
     media: grafica.media,
     mentions: menciones.length ? menciones : undefined,
+    alEnviar: (id) => guardarIdMensaje(claveEnvio, id),
   });
   if (kind === 'fuera_rango' || kind === 'apagado') {
     const tabla = await imagenDatosRelevantes(equipo).catch(() => null);
@@ -846,6 +942,102 @@ async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kin
   return true;
 }
 
+async function publicarSeguimiento({ cfg, dispositivo, indice, now, avisos, kind, modo, critico, motivo }) {
+  const rowKey = deviceRowKey(dispositivo);
+  const clave = `${cfg.jid}|${rowKey}|${kind}`;
+  const previo = avisos.enviados?.[clave];
+  if (!previo || typeof previo !== 'object' || previo.abierto === false) return false;
+  if (previo.silencioHasta && new Date(previo.silencioHasta).getTime() > now.getTime()) return false;
+  const equipo = equipoParaGrafica(dispositivo, indice);
+  const nombre = nombreVisible(previo.nombre || equipo.nombre);
+  const caja = cajaDe(dispositivo);
+  const relato = textoContinuacion({
+    retorno: caja.ret,
+    suministro: caja.sup,
+    critico: modo === 'grafica' && critico === true,
+    retornoAntes: previo.retornoAviso,
+    distanciaAntes: previo.distanciaAviso,
+    distanciaAhora: caja.distancia,
+  });
+  const menciones = (Array.isArray(previo.menciones) && previo.menciones.length ? previo.menciones : cfg.menciones || [])
+    .map(String)
+    .filter((jid) => jid.includes('@'));
+  const texto = armarAviso({
+    saludo: saludoDeMenciones(cfg, now),
+    marcas: textoMenciones(menciones),
+    nombre,
+    relato,
+  });
+  let media = null;
+  if (modo === 'grafica') {
+    const grafica = await graficaHoras(equipo, 12, {
+      titulo: '12 h',
+      episodio: previo.since ? { tipo: kind === 'apagado' ? 'apagado' : 'fuera', desde: previo.since } : null,
+    }).catch(() => null);
+    if (!grafica?.media) return false;
+    media = grafica.media;
+  }
+  if (previo.silencioHasta && new Date(previo.silencioHasta).getTime() <= now.getTime()) {
+    previo.silencioCumplido = previo.silencioHasta;
+    previo.silencioHasta = null;
+  }
+  previo.at = now.toISOString();
+  previo.ultimoAvisoAt = now.toISOString();
+  previo.esperas = 0;
+  previo.proximaRevision = null;
+  previo.retornoAviso = caja.ret;
+  previo.suministroAviso = caja.sup;
+  previo.setAviso = caja.set;
+  previo.distanciaAviso = caja.distancia;
+  previo.distanciaEspera = null;
+  previo.borde = caja.borde;
+  previo.nombre = nombre;
+  if (modo === 'grafica') {
+    previo.ultimaGraficaAt = now.toISOString();
+    previo.mensajeId = null;
+  }
+  anotarHistorialGrupo(cfg.jid, texto, modo === 'grafica' ? 'alerta' : 'seguimiento');
+  encolarTexto(cfg.jid, texto, {
+    esAlerta: true,
+    telefono: cfg.jid,
+    tipo: modo === 'grafica' ? 'alerta_grupo' : 'seguimiento_grupo',
+    media,
+    mentions: menciones.length ? menciones : undefined,
+    quotedMessageId: modo === 'texto' ? previo.mensajeId || null : null,
+    alEnviar: modo === 'grafica' ? (id) => guardarIdMensaje(clave, id) : null,
+  });
+  if (modo === 'grafica' && (kind === 'fuera_rango' || kind === 'apagado')) {
+    const tabla = await imagenDatosRelevantes(equipo).catch(() => null);
+    if (tabla?.media) {
+      anotarHistorialGrupo(cfg.jid, tabla.texto, 'alerta');
+      encolarTexto(cfg.jid, tabla.texto, {
+        esAlerta: true,
+        telefono: cfg.jid,
+        tipo: 'alerta_grupo',
+        media: tabla.media,
+      });
+    }
+  }
+  void anotarDecision({
+    dispositivo,
+    nombre,
+    texto: notaDecision({
+      now,
+      accion: modo,
+      motivo: motivo || (critico ? 'situacion critica' : 'hora cumplida'),
+      retorno: caja.ret,
+      suministro: caja.sup,
+      set: caja.set,
+      borde: caja.borde,
+      distancia: caja.distancia,
+      tendencia: critico ? { sentido: 'aleja' } : { sentido: 'igual' },
+      esperas: 0,
+      proxima: new Date(now.getTime() + 60 * 60 * 1000).toISOString(),
+    }),
+  });
+  return true;
+}
+
 async function despacharColaGrupo({ avisos, activos, porClave, porImei, indice, now }) {
   const cola = asegurarCola(avisos);
   if (!cola.length) return false;
@@ -853,21 +1045,44 @@ async function despacharColaGrupo({ avisos, activos, porClave, porImei, indice, 
   const horas = (avisos.despacho.horas || []).filter((t) => now.getTime() - new Date(t).getTime() < 3600000);
   avisos.despacho.horas = horas;
   const ultimo = new Date(avisos.despacho.at || 0).getTime();
-  if (Number.isFinite(ultimo) && ultimo > 0 && now.getTime() - ultimo < GAP_ENTRE_EQUIPOS_MS) return false;
-  if (horas.length >= MAX_ALERTAS_POR_HORA) return false;
+  const gapChart = Number.isFinite(ultimo) && ultimo > 0 && now.getTime() - ultimo < GAP_ENTRE_EQUIPOS_MS;
+  const cupoChart = horas.length >= MAX_ALERTAS_POR_HORA;
+  if (!avisos.despachoTexto) avisos.despachoTexto = { at: null, horas: [] };
+  const horasTexto = (avisos.despachoTexto.horas || []).filter((t) => now.getTime() - new Date(t).getTime() < 3600000);
+  avisos.despachoTexto.horas = horasTexto;
+  const ultimoTexto = new Date(avisos.despachoTexto.at || 0).getTime();
+  const gapTexto = Number.isFinite(ultimoTexto) && ultimoTexto > 0 && now.getTime() - ultimoTexto < GAP_TEXTO_MS;
+  const cupoTexto = horasTexto.length >= MAX_TEXTOS_POR_HORA;
   const porJid = new Map(activos.map((g) => [g.jid, g]));
-  const primera = cola.filter((x) => x.ronda !== 2);
-  const orden = (primera.length ? primera : cola).slice().sort((a, b) => (a.puesto || 0) - (b.puesto || 0));
-  let cambio = false;
-  for (const item of orden) {
+  const porPuesto = (lista) => lista.slice().sort((a, b) => (a.puesto || 0) - (b.puesto || 0));
+  const charts = porPuesto(cola.filter((x) => x.ronda !== 'texto'));
+  const texts = porPuesto(cola.filter((x) => x.ronda === 'texto'));
+  let toco = false;
+  async function enviarUno(item) {
     avisos.cola = avisos.cola.filter((x) => x !== item);
-    cambio = true;
+    toco = true;
     const cfg = porJid.get(item.jid);
     const dispositivo = cfg ? dispositivoGuardado(porClave, porImei, item.rowKey) : null;
-    if (!cfg || !dispositivo || !enVentanaDeGrupo(cfg, now) || alertaSuspendida(item.rowKey)) continue;
+    if (!cfg || !dispositivo || !enVentanaDeGrupo(cfg, now) || alertaSuspendida(item.rowKey)) return false;
     const condicion = condicionDe(dispositivo, now);
-    if (!condicion || condicion.kind !== item.kind) continue;
-    const enviado = await publicarAlertaDeCola({
+    if (!condicion || condicion.kind !== item.kind) return false;
+    if (item.ronda === 'texto' || item.ronda === 'grafica') {
+      return publicarSeguimiento({
+        cfg,
+        dispositivo,
+        indice,
+        now,
+        avisos,
+        kind: item.kind,
+        modo: item.ronda,
+        critico: item.critico === true,
+        motivo: item.motivo,
+      }).catch((e) => {
+        console.warn('[wa-grupo] seguimiento', e.message);
+        return false;
+      });
+    }
+    return publicarAlertaDeCola({
       cfg,
       dispositivo,
       indice,
@@ -878,12 +1093,26 @@ async function despacharColaGrupo({ avisos, activos, porClave, porImei, indice, 
       console.warn('[wa-grupo] cola', e.message);
       return false;
     });
-    if (!enviado) continue;
-    avisos.despacho.at = now.toISOString();
-    avisos.despacho.horas.push(now.toISOString());
-    return true;
   }
-  return cambio;
+  if (!gapChart && !cupoChart) {
+    for (const item of charts) {
+      const enviado = await enviarUno(item);
+      if (!enviado) continue;
+      avisos.despacho.at = now.toISOString();
+      avisos.despacho.horas.push(now.toISOString());
+      return true;
+    }
+  }
+  if (!gapTexto && !cupoTexto) {
+    for (const item of texts) {
+      const enviado = await enviarUno(item);
+      if (!enviado) continue;
+      avisos.despachoTexto.at = now.toISOString();
+      avisos.despachoTexto.horas.push(now.toISOString());
+      return true;
+    }
+  }
+  return toco;
 }
 
 async function publicarVuelta({ cfg, dispositivo, indice, now, avisos, abiertos }) {
@@ -898,6 +1127,7 @@ async function publicarVuelta({ cfg, dispositivo, indice, now, avisos, abiertos 
         desde: envio.since ? fechaCorta(envio.since) : '',
         hasta: fechaCorta(now.toISOString()),
         ahora,
+        agradecio: envio.huboRespuesta === true,
       })
     )
     .join('\n');
@@ -944,7 +1174,6 @@ export async function evaluarAvisosGrupoWhatsapp(dispositivos, now = new Date())
   const vistos = new Set();
 
   const vigilados = new Set();
-  const segundas = [];
   for (const cfg of activos) {
     for (const rowKey of clavesAlertaAutomatica(cfg)) vigilados.add(rowKey);
   }
@@ -982,6 +1211,7 @@ export async function evaluarAvisosGrupoWhatsapp(dispositivos, now = new Date())
                   desde: abiertos[0].since ? fechaCorta(abiertos[0].since) : '',
                   hasta: fechaCorta(now.toISOString()),
                   ahora: estadoActualDe(dispositivo),
+                  agradecio: abiertos.some((envio) => envio.huboRespuesta),
                 })
               : motivoCierre(kindPrevio);
             void cerrarSeguimientoAutomatico(rowKey, detalle).catch((e) =>
@@ -1026,17 +1256,80 @@ export async function evaluarAvisosGrupoWhatsapp(dispositivos, now = new Date())
       const abierto = previoEnvio && typeof previoEnvio === 'object' && previoEnvio.abierto !== false;
       const primera = !abierto && puedeAvisarDeNuevo(previoEnvio, now);
       if (primera && anotarCola(avisos, { jid: cfg.jid, rowKey, kind: condicion.kind, ronda: 1 })) cambio = true;
-      if (!primera && abierto && esperaCumplida(previoEnvio, now)) {
-        segundas.push({ jid: cfg.jid, rowKey, kind: condicion.kind, ronda: 2 });
+      if (abierto && tocaRevisar(previoEnvio, now, true)) {
+        const caja = cajaDe(dispositivo);
+        let tendencia = null;
+        if (condicion.kind === 'fuera_rango') {
+          const muestras = await muestrasRetorno(dispositivo, now);
+          tendencia = clasificarTendencia({
+            muestras,
+            retornoActual: caja.ret,
+            min: caja.min,
+            max: caja.max,
+            distanciaAviso: previoEnvio.distanciaAviso,
+            distanciaEspera: previoEnvio.distanciaEspera,
+          });
+          if (caja.set != null && previoEnvio.setAviso != null && Math.abs(caja.set - previoEnvio.setAviso) > 0.2) {
+            tendencia = { ...tendencia, sentido: 'sin_datos', empeora: false };
+            previoEnvio.setAviso = caja.set;
+            previoEnvio.distanciaAviso = caja.distancia;
+            previoEnvio.retornoAviso = caja.ret;
+          }
+        }
+        const decision = decidirSeguimiento({
+          now,
+          enVentana: true,
+          kind: condicion.kind,
+          ultimoAvisoAt: previoEnvio.ultimoAvisoAt || previoEnvio.at,
+          ultimaGraficaAt: previoEnvio.ultimaGraficaAt || previoEnvio.at,
+          silencioHasta: previoEnvio.silencioHasta,
+          esperas: previoEnvio.esperas || 0,
+          proximaRevision: previoEnvio.proximaRevision,
+          tendencia,
+        });
+        if (decision.accion === 'espera') {
+          avisos.cola = (avisos.cola || []).filter(
+            (x) => !(x.jid === cfg.jid && x.rowKey === rowKey && x.kind === condicion.kind)
+          );
+          previoEnvio.esperas = decision.esperas;
+          previoEnvio.proximaRevision = new Date(now.getTime() + decision.proximaEnMs).toISOString();
+          previoEnvio.distanciaEspera = tendencia?.distancia ?? caja.distancia;
+          cambio = true;
+          void anotarDecision({
+            dispositivo,
+            nombre: previoEnvio.nombre || nombreVisible(nombreDe(dispositivo, indice)),
+            texto: notaDecision({
+              now,
+              accion: 'espera',
+              motivo: decision.motivo,
+              retorno: caja.ret,
+              suministro: caja.sup,
+              set: caja.set,
+              borde: caja.borde,
+              distancia: tendencia?.distancia ?? caja.distancia,
+              tendencia,
+              esperas: decision.esperas,
+              proxima: previoEnvio.proximaRevision,
+              extra: 'No se avisó al grupo.',
+            }),
+          });
+        } else if (decision.accion === 'texto' || decision.accion === 'grafica') {
+          if (
+            anotarCola(avisos, {
+              jid: cfg.jid,
+              rowKey,
+              kind: condicion.kind,
+              ronda: decision.accion,
+              critico: decision.critico === true,
+              motivo: decision.motivo,
+            })
+          ) {
+            cambio = true;
+          }
+        }
       }
       continue;
     }
-  }
-
-  for (const item of segundas) {
-    const hayPrimera = (avisos.cola || []).some((x) => x.jid === item.jid && x.ronda !== 2);
-    if (hayPrimera) continue;
-    if (anotarCola(avisos, item)) cambio = true;
   }
 
   if (await despacharColaGrupo({ avisos, activos, porClave, porImei, indice, now })) cambio = true;
@@ -1221,6 +1514,8 @@ export async function enviarAlertaGrupoManual({ jid, rowKey }) {
 
 const GAP_ENTRE_EQUIPOS_MS = 4 * 60 * 1000;
 const MAX_ALERTAS_POR_HORA = 15;
+const GAP_TEXTO_MS = 20 * 1000;
+const MAX_TEXTOS_POR_HORA = 20;
 const charlas = new Map();
 const identidadBot = { usuarios: new Set(), jids: new Set() };
 const telefonosAutor = new Map();
@@ -1840,6 +2135,65 @@ async function abrirBusqueda(jid, autor, texto, flota, indice) {
   guardarCharla(jid, autor, ranked);
 }
 
+function equiposEnObservacion(jid) {
+  const avisos = leerAvisos();
+  const vistos = new Map();
+  const prefijo = `${jid}|`;
+  for (const [clave, previo] of Object.entries(avisos.enviados || {})) {
+    if (!clave.startsWith(prefijo)) continue;
+    if (!previo || typeof previo !== 'object' || previo.abierto === false) continue;
+    const resto = clave.slice(prefijo.length);
+    const corte = resto.lastIndexOf('|');
+    const rowKey = corte > 0 ? resto.slice(0, corte) : resto;
+    if (!rowKey || vistos.has(rowKey)) continue;
+    const nombre = previo.nombre || getDeviceNameByRowKey(rowKey) || '';
+    if (!nombre) continue;
+    vistos.set(rowKey, { rowKey, nombre: nombreVisible(nombre) });
+  }
+  return [...vistos.values()];
+}
+
+async function anotarAtencionGrupo({ jid, autor, texto }) {
+  const equipos = equiposEnObservacion(jid);
+  if (!equipos.length) return false;
+  const rec = reconocerAtencion(texto, equipos);
+  if (rec.tipo === 'ninguno') return false;
+  if (rec.tipo === 'varios') {
+    responderGrupo(jid, 'Hay más de un equipo en observación con ese nombre. Indique el ZGRU.', autor);
+    return true;
+  }
+  const rowKey = rec.rowKeys[0];
+  const equipo = equipos.find((e) => e.rowKey === rowKey);
+  const avisos = leerAvisos();
+  const hasta = new Date(Date.now() + SILENCIO_MS).toISOString();
+  let toco = false;
+  for (const [clave, previo] of Object.entries(avisos.enviados || {})) {
+    if (!clave.startsWith(`${jid}|${rowKey}|`)) continue;
+    if (!previo || typeof previo !== 'object' || previo.abierto === false) continue;
+    previo.silencioHasta = hasta;
+    previo.huboRespuesta = true;
+    previo.proximaRevision = null;
+    toco = true;
+  }
+  if (!toco) return false;
+  avisos.cola = (avisos.cola || []).filter((x) => !(x.jid === jid && x.rowKey === rowKey));
+  guardarAvisos(avisos);
+  const quien = String(autor || '').split('@')[0] || 'grupo';
+  void registrarSeguimientoAlerta({
+    rowKey,
+    imei: String(rowKey).split('-').pop() || null,
+    codigo: null,
+    nombre: equipo?.nombre || rowKey,
+    texto: notaDecision({
+      now: new Date(),
+      accion: 'silencio',
+      motivo: `respuesta de ${quien}`,
+      extra: `${String(texto || '').slice(0, 160)} Silencio hasta ${horaLimaCorta(new Date(hasta))}.`,
+    }),
+  }).catch((e) => console.warn('[wa-grupo] atencion', e.message));
+  return true;
+}
+
 export async function atenderMencionGrupo({ msg, client, jid }) {
   const ahora = Date.now();
   for (const [clave, charla] of charlas) {
@@ -1852,6 +2206,13 @@ export async function atenderMencionGrupo({ msg, client, jid }) {
     void guardarMensajesDeVentana(jid, autor, textoPrevio).catch((e) => console.warn('[wa] ventana', e.message));
   }
   const mencionado = await mencionaAlBot(msg, client);
+  if (!mencionado && textoPrevio) {
+    const atendido = await anotarAtencionGrupo({ jid, autor, texto: textoPrevio }).catch((e) => {
+      console.warn('[wa-grupo] atencion', e.message);
+      return false;
+    });
+    if (atendido) return;
+  }
   if (autor) await recordarTelefonoAutor(client, autor);
   const charla = charlaViva(jid, autor, ahora);
   if (!mencionado && !charla) {

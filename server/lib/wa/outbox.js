@@ -29,7 +29,7 @@ export function pendientePorJid(jid) {
   return cola.some((j) => j.jid === jid && !j.esAlerta);
 }
 
-export function encolarTexto(jid, text, { esAlerta = false, contactoId = null, telefono = null, tipo = null, media = null, mentions = null } = {}) {
+export function encolarTexto(jid, text, { esAlerta = false, contactoId = null, telefono = null, tipo = null, media = null, mentions = null, quotedMessageId = null, alEnviar = null } = {}) {
   if (!jid || !text) return null;
   const ahora = Date.now();
   const gap = gapChatMs();
@@ -54,19 +54,30 @@ export function encolarTexto(jid, text, { esAlerta = false, contactoId = null, t
     tipo,
     media,
     mentions: Array.isArray(mentions) ? mentions : null,
+    quotedMessageId: quotedMessageId || null,
+    alEnviar: typeof alEnviar === 'function' ? alEnviar : null,
   };
   cola.push(job);
   return job;
 }
 
+function idDeMensaje(enviado) {
+  const id = enviado?.id;
+  if (!id) return null;
+  if (typeof id === 'string') return id;
+  return id._serialized || null;
+}
+
 async function despachar(job) {
   const mentions = Array.isArray(job.mentions) && job.mentions.length ? job.mentions : undefined;
-  const body = job.media
-    ? { text: job.text, media: job.media, mentions }
-    : mentions
-      ? { text: job.text, mentions }
-      : job.text;
-  await sender(job.jid, body);
+  const conCita = Boolean(job.quotedMessageId);
+  const body = job.media || mentions || conCita
+    ? { text: job.text, media: job.media, mentions, quotedMessageId: job.quotedMessageId || null }
+    : job.text;
+  const enviado = await sender(job.jid, body);
+  if (job.alEnviar) {
+    await job.alEnviar(idDeMensaje(enviado)).catch(() => {});
+  }
   if (!job.esAlerta) {
     const enviado = Date.now();
     ultimoEnvioJid.set(job.jid, enviado);

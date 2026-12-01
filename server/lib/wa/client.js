@@ -352,14 +352,20 @@ export async function startWaClient() {
         if (body && typeof body === 'object' && body.media?.base64) {
           const media = new MessageMedia(body.media.mimetype, body.media.base64, body.media.filename);
           const documento = body.media.documento === true || !String(body.media.mimetype).startsWith('image/');
+          const opciones = {};
+          if (marca) opciones.mentions = marca;
+          if (body.quotedMessageId) opciones.quotedMessageId = body.quotedMessageId;
           return c.sendMessage(jid, media, {
             caption: texto ? String(texto).slice(0, 1024) : undefined,
             sendMediaAsDocument: documento,
-            mentions: marca,
+            ...opciones,
           });
         }
         const text = typeof body === 'string' ? texto : String(texto ?? '');
-        return c.sendMessage(jid, text, marca ? { mentions: marca } : undefined);
+        const opciones = {};
+        if (marca) opciones.mentions = marca;
+        if (body && typeof body === 'object' && body.quotedMessageId) opciones.quotedMessageId = body.quotedMessageId;
+        return c.sendMessage(jid, text, Object.keys(opciones).length ? opciones : undefined);
       };
       try {
         return await enviar(true);
