@@ -38,7 +38,9 @@ import { horaConversada, relatoParaGrupo } from './analisisChat.js';
 import { decisionDeAlerta, horasTexto, marcaCobertura, textoCoberturaInestable, textoRecuperacionGrupo } from './cobertura.js';
 import { charlaMs, leerAjustesWa } from './ajustes.js';
 import { jidDeTelefono } from './telefono.js';
-import { encolarTexto } from './outbox.js';
+import { encolarTexto, ultimaOmision } from './outbox.js';
+import { claveDe, marcaHora } from './entregaGrupo.js';
+import { graficaReciente, idGraficaDe } from './historialGrupo.js';
 import {
   alertaSuspendida,
   avisarSituacionGrave,
@@ -177,6 +179,29 @@ function cajaDe(dispositivo) {
     distancia: rango ? distanciaAlBorde(ret, rango.min, rango.max) : null,
     borde: rango ? bordeUsado(ret, rango.min, rango.max) : null,
   };
+}
+
+function anotarDuplicado(dispositivo, nombre, intentos, motivo) {
+  if (!dispositivo) return;
+  void anotarDecision({
+    dispositivo,
+    nombre,
+    texto: `${horaLimaCorta()} duplicado evitado. ${motivo || 'WhatsApp ya tenía el mensaje.'} Intentos ${intentos}. No se volvió a enviar.`,
+  });
+}
+
+function encolarAviso(jid, texto, opts, dispositivo, nombre) {
+  const job = encolarTexto(jid, texto, {
+    ...opts,
+    esAlerta: true,
+    telefono: jid,
+    alDuplicado: ({ intentos, motivo }) => anotarDuplicado(dispositivo, nombre, intentos, motivo),
+  });
+  if (!job) {
+    const o = ultimaOmision();
+    if (o) anotarDuplicado(dispositivo, nombre, 0, o.motivo);
+  }
+  return job;
 }
 
 function guardarIdMensaje(clave, id) {
@@ -915,28 +940,29 @@ async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kin
     nombre,
     relato,
   });
+  const marcaApertura = since || now.toISOString();
+  const claveGrafica = claveDe({ jid: cfg.jid, rowKey, kind, marca: marcaApertura, pieza: 'grafica' });
+  const claveTabla = claveDe({ jid: cfg.jid, rowKey, kind, marca: marcaApertura, pieza: 'tabla' });
   const hasta = new Date(now.getTime() + (fase === 'urgente' ? 10 : 3) * 60 * 1000).toISOString();
   avisos.escuchas = (avisos.escuchas || []).filter((e) => new Date(e.hasta).getTime() > now.getTime());
   avisos.escuchas.push({ jid: cfg.jid, rowKey, hasta });
   anotarHistorialGrupo(cfg.jid, texto, 'alerta');
-  encolarTexto(cfg.jid, texto, {
-    esAlerta: true,
-    telefono: cfg.jid,
+  encolarAviso(cfg.jid, texto, {
     tipo: 'alerta_grupo',
     media: grafica.media,
     mentions: menciones.length ? menciones : undefined,
+    clave: claveGrafica,
     alEnviar: (id) => guardarIdMensaje(claveEnvio, id),
-  });
+  }, dispositivo, nombre);
   if (kind === 'fuera_rango' || kind === 'apagado') {
     const tabla = await imagenDatosRelevantes(equipo).catch(() => null);
     if (tabla?.media) {
       anotarHistorialGrupo(cfg.jid, tabla.texto, 'alerta');
-      encolarTexto(cfg.jid, tabla.texto, {
-        esAlerta: true,
-        telefono: cfg.jid,
+      encolarAviso(cfg.jid, tabla.texto, {
         tipo: 'alerta_grupo',
         media: tabla.media,
-      });
+        clave: claveTabla,
+      }, dispositivo, nombre);
     }
   }
   return true;
@@ -996,26 +1022,34 @@ async function publicarSeguimiento({ cfg, dispositivo, indice, now, avisos, kind
     previo.ultimaGraficaAt = now.toISOString();
     previo.mensajeId = null;
   }
+  const slot = marcaHora(horaLimaCorta(now));
+  const cita = modo === 'texto'
+    ? (previo.mensajeId || idGraficaDe({ jid: cfg.jid, rowKey, kind })?.id || null)
+    : null;
   anotarHistorialGrupo(cfg.jid, texto, modo === 'grafica' ? 'alerta' : 'seguimiento');
-  encolarTexto(cfg.jid, texto, {
-    esAlerta: true,
-    telefono: cfg.jid,
+  encolarAviso(cfg.jid, texto, {
     tipo: modo === 'grafica' ? 'alerta_grupo' : 'seguimiento_grupo',
-    media,
+    media: modo === 'grafica' ? media : null,
     mentions: menciones.length ? menciones : undefined,
-    quotedMessageId: modo === 'texto' ? previo.mensajeId || null : null,
+    quotedMessageId: cita,
+    clave: claveDe({
+      jid: cfg.jid,
+      rowKey,
+      kind,
+      marca: slot,
+      pieza: modo === 'grafica' ? 'grafica' : 'texto',
+    }),
     alEnviar: modo === 'grafica' ? (id) => guardarIdMensaje(clave, id) : null,
-  });
+  }, dispositivo, nombre);
   if (modo === 'grafica' && (kind === 'fuera_rango' || kind === 'apagado')) {
     const tabla = await imagenDatosRelevantes(equipo).catch(() => null);
     if (tabla?.media) {
       anotarHistorialGrupo(cfg.jid, tabla.texto, 'alerta');
-      encolarTexto(cfg.jid, tabla.texto, {
-        esAlerta: true,
-        telefono: cfg.jid,
+      encolarAviso(cfg.jid, tabla.texto, {
         tipo: 'alerta_grupo',
         media: tabla.media,
-      });
+        clave: claveDe({ jid: cfg.jid, rowKey, kind, marca: slot, pieza: 'tabla' }),
+      }, dispositivo, nombre);
     }
   }
   void anotarDecision({
@@ -1153,16 +1187,29 @@ async function publicarVuelta({ cfg, dispositivo, indice, now, avisos, abiertos 
     recuperacion: now.toISOString(),
   }).catch(() => null);
   anotarHistorialGrupo(cfg.jid, texto, 'vuelta');
-  encolarTexto(cfg.jid, texto, {
-    esAlerta: true,
-    telefono: cfg.jid,
+  encolarAviso(cfg.jid, texto, {
     tipo: 'vuelta_grupo',
     media: grafica?.media,
     mentions: menciones.length ? menciones : undefined,
-  });
+    clave: claveDe({
+      jid: cfg.jid,
+      rowKey: deviceRowKey(dispositivo),
+      kind: 'vuelta',
+      marca: abiertos[0]?.since || now.toISOString(),
+      pieza: 'vuelta',
+    }),
+  }, dispositivo, nombre);
 }
 
-export async function evaluarAvisosGrupoWhatsapp(dispositivos, now = new Date()) {
+let turnoEval = Promise.resolve();
+
+export function evaluarAvisosGrupoWhatsapp(dispositivos, now = new Date()) {
+  const turno = turnoEval.then(() => evaluarAvisosGrupoUnaVez(dispositivos, now));
+  turnoEval = turno.then(() => undefined, () => undefined);
+  return turno;
+}
+
+async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
   const activos = leerTodo().filter((g) => g.activo === true && (g.rowKeys || []).length > 0);
   if (!activos.length || !Array.isArray(dispositivos) || !dispositivos.length) return;
   const indice = indiceNombres();
@@ -1471,24 +1518,35 @@ export async function enviarAlertaGrupoManual({ jid, rowKey }) {
     relato,
   });
   anotarHistorialGrupo(cfg.jid, texto, 'manual');
+  const slotManual = `${marcaHora(horaLimaCorta(now))}:manual`;
   if (grafica?.media) {
-    encolarTexto(cfg.jid, texto, {
-      esAlerta: true,
-      telefono: cfg.jid,
+    encolarAviso(cfg.jid, texto, {
       tipo: 'alerta_grupo',
       media: grafica.media,
       mentions: menciones.length ? menciones : undefined,
-    });
+      clave: claveDe({
+        jid: cfg.jid,
+        rowKey,
+        kind: condicion.kind,
+        marca: slotManual,
+        pieza: 'grafica',
+      }),
+    }, dispositivo, nombre);
     if (condicion.kind === 'fuera_rango' || condicion.kind === 'apagado') {
       const tabla = await imagenDatosRelevantes(equipo).catch(() => null);
       if (tabla?.media) {
         anotarHistorialGrupo(cfg.jid, tabla.texto, 'manual');
-        encolarTexto(cfg.jid, tabla.texto, {
-          esAlerta: true,
-          telefono: cfg.jid,
+        encolarAviso(cfg.jid, tabla.texto, {
           tipo: 'alerta_grupo',
           media: tabla.media,
-        });
+          clave: claveDe({
+            jid: cfg.jid,
+            rowKey,
+            kind: condicion.kind,
+            marca: slotManual,
+            pieza: 'tabla',
+          }),
+        }, dispositivo, nombre);
       }
     }
   }
@@ -2048,11 +2106,31 @@ function textoSinFichas(jid, flota) {
 async function enviarGraficaElegida(jid, autor, ficha) {
   const equipo = equipoParaGrafica(ficha.dispositivo, null);
   equipo.nombre = nombreVisible(ficha.nombre);
-  const grafica = await graficaHoras(equipo, 12, { titulo: '12 h' }).catch(() => null);
+  const reciente = graficaReciente({ jid, rowKey: ficha.rowKey });
   const marca = autor && autor.includes('@') ? `@${autor.split('@')[0]}` : '';
   const saludo = saludoPara(configDeGrupo(jid), autor, telefonoRecordado(autor));
   const cabeza = [saludo, marca].filter(Boolean).join(' ');
   const visible = nombreVisible(ficha.nombre);
+  if (reciente?.id) {
+    const aviso = `${cabeza ? `${cabeza}\n` : ''}La gráfica de 12 h de *${visible}* ya está en el grupo.`;
+    recordarDicho(aviso);
+    encolarTexto(jid, aviso, {
+      esAlerta: false,
+      telefono: jid,
+      tipo: 'grafica_grupo',
+      quotedMessageId: reciente.id,
+      mentions: autor && autor.includes('@') ? [autor] : undefined,
+      clave: claveDe({
+        jid,
+        rowKey: ficha.rowKey,
+        kind: 'consulta',
+        marca: marcaHora(horaLimaCorta()),
+        pieza: 'cita',
+      }),
+    });
+    return;
+  }
+  const grafica = await graficaHoras(equipo, 12, { titulo: '12 h' }).catch(() => null);
   if (!grafica?.media) {
     const aviso = `${cabeza ? `${cabeza}\n` : ''}No hay gráfica de 12 horas para *${visible}*.`;
     recordarDicho(aviso);
@@ -2086,6 +2164,13 @@ async function enviarGraficaElegida(jid, autor, ficha) {
     tipo: 'grafica_grupo',
     media: grafica.media,
     mentions: autor && autor.includes('@') ? [autor] : undefined,
+    clave: claveDe({
+      jid,
+      rowKey: ficha.rowKey,
+      kind: 'consulta',
+      marca: marcaHora(horaLimaCorta()),
+      pieza: 'grafica',
+    }),
   });
   const condicion = condicionDe(equipo, new Date());
   if (condicion?.kind === 'fuera_rango' || condicion?.kind === 'apagado') {
@@ -2097,6 +2182,13 @@ async function enviarGraficaElegida(jid, autor, ficha) {
         telefono: jid,
         tipo: 'grafica_grupo',
         media: tabla.media,
+        clave: claveDe({
+          jid,
+          rowKey: ficha.rowKey,
+          kind: 'consulta',
+          marca: marcaHora(horaLimaCorta()),
+          pieza: 'tabla',
+        }),
       });
     }
   }

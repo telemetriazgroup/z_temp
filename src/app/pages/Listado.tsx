@@ -332,11 +332,6 @@ function DeviceInfoPopover({
                 <Badge className={getStatusColor(device.status)}>
                   {device.status}
                 </Badge>
-                {device.raw.regularizacion?.at && (
-                  <span className="text-[10px] uppercase tracking-wide text-amber-700">
-                    Regularización
-                  </span>
-                )}
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs text-muted-foreground">{t('listado.code')}</span>

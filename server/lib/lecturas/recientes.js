@@ -304,8 +304,6 @@ export async function lecturasDesde({ codigo, imei, after }) {
 
 /**
  * Completa el hueco en la API y devuelve lo que la pantalla todavía no muestra.
- * La sincronización ya guarda el último dato completo; si En vivo solo mirara
- * lo posterior a esa fila, la gráfica no se enteraría hasta recargar.
  * `after` es la última lectura que la pantalla tiene en este momento.
  */
 export async function lecturasEnVivo({ codigo, imei, after }) {
@@ -362,7 +360,7 @@ async function leerPosteriores(rowKey, ultima) {
 /**
  * Lecturas del programa para una alerta de N horas.
  * Si ese lapso ya está guardado, no llama a la API de detalle.
- * Si falta, trae el hueco una vez, lo guarda y responde desde la base.
+ * La regularización no entra aquí: una alerta no se arma con un dato escrito a mano.
  */
 export async function lecturasParaAlerta({ codigo, imei, horas = 12, ancla } = {}) {
   await ensureLecturasSchema();

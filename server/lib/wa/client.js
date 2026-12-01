@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { iniciarOutbox, setWaSender } from './outbox.js';
+import { anotarEntrada, propioReciente, registrarPropio } from './historialGrupo.js';
 import { recibirMensaje } from './conversacion.js';
 import { atenderMencionGrupo, recordarIdentidadBot } from './gruposAlerta.js';
 import { reasignarTelefono, registrarMensaje } from './repository.js';
@@ -314,8 +315,22 @@ export async function startWaClient() {
     };
     const tomarGrupo = (msg) => {
       const grupo = jidGrupo(msg);
-      if (!grupo || msg.fromMe) return false;
+      if (!grupo) return false;
       const id = idMensaje(msg);
+      const texto = String(msg.body || msg.caption || '').trim();
+      if (msg.fromMe) {
+        if (id || texto) {
+          registrarPropio({
+            jid: grupo,
+            id,
+            texto,
+            tieneMedia: Boolean(msg.hasMedia),
+            at: new Date().toISOString(),
+          });
+        }
+        return false;
+      }
+      if (texto) anotarEntrada({ jid: grupo, id, texto, autor: String(msg.author || msg.from || '') });
       if (id) {
         if (gruposVistos.has(id)) return true;
         gruposVistos.add(id);
@@ -347,14 +362,15 @@ export async function startWaClient() {
       const alineado = await alinearMencionesGrupo(c, jid, body, pedidos);
       const mentions = alineado.mentions;
       const texto = alineado.texto;
-      const enviar = async (conMencion) => {
+      const citaInicial = body && typeof body === 'object' ? body.quotedMessageId || null : null;
+      const enviar = async (conMencion, cita) => {
         const marca = conMencion && mentions?.length ? mentions : undefined;
         if (body && typeof body === 'object' && body.media?.base64) {
           const media = new MessageMedia(body.media.mimetype, body.media.base64, body.media.filename);
           const documento = body.media.documento === true || !String(body.media.mimetype).startsWith('image/');
           const opciones = {};
           if (marca) opciones.mentions = marca;
-          if (body.quotedMessageId) opciones.quotedMessageId = body.quotedMessageId;
+          if (cita) opciones.quotedMessageId = cita;
           return c.sendMessage(jid, media, {
             caption: texto ? String(texto).slice(0, 1024) : undefined,
             sendMediaAsDocument: documento,
@@ -364,15 +380,15 @@ export async function startWaClient() {
         const text = typeof body === 'string' ? texto : String(texto ?? '');
         const opciones = {};
         if (marca) opciones.mentions = marca;
-        if (body && typeof body === 'object' && body.quotedMessageId) opciones.quotedMessageId = body.quotedMessageId;
+        if (cita) opciones.quotedMessageId = cita;
         return c.sendMessage(jid, text, Object.keys(opciones).length ? opciones : undefined);
       };
       try {
-        return await enviar(true);
+        return await enviar(true, citaInicial);
       } catch (e) {
-        if (!mentions?.length) throw e;
-        console.warn('[wa] reintento sin etiqueta', e.message);
-        return enviar(false);
+        const propio = propioReciente({ jid, texto, ventanaMs: 3 * 60 * 1000 });
+        if (propio?.id) return { id: propio.id, yaEstaba: true };
+        throw e;
       }
     });
     iniciarOutbox();

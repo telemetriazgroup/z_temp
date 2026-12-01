@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchBuscarDatosOficiales } from '../api/datosOficiales';
-import { fetchRegularizacion } from '../api/regularizacion';
 import {
   claveLectura,
   fetchLecturasEnVivo,
@@ -137,7 +136,6 @@ export function HistorialOficialDetalle({
   sectionId = 'historial-oficial',
   zonaHoraria = null,
   onMuestraReciente,
-  recargaLecturas = 0,
 }: Props) {
   const { user } = useAuth();
   const esSuperUser = user?.superUser === true;
@@ -159,9 +157,9 @@ export function HistorialOficialDetalle({
   const [respuesta, setRespuesta] = useState<BuscarDatosOficialesResponse | null>(
     null
   );
-  const [puntosManuales, setPuntosManuales] = useState<DatoOficialHistorial[]>([]);
   useEffect(() => {
     if (!onMuestraReciente) return;
+  const [puntosManuales, setPuntosManuales] = useState<DatoOficialHistorial[]>([]);
     const datos = respuesta?.data?.datos ?? [];
     let best: DatoOficialHistorial | null = null;
     let bestTs = -Infinity;
@@ -494,6 +492,8 @@ export function HistorialOficialDetalle({
   focusRef.current = focusRango;
 
   useEffect(() => {
+    if (focusRef.current) return;
+    let cancelled = false;
     const forzar = recargaLecturas > 0;
     if (focusRef.current && !forzar) return;
     let cancelled = false;
@@ -510,8 +510,6 @@ export function HistorialOficialDetalle({
       try {
         const res = await fetchLecturasRecientes(codigo, imei);
         if (!cancelled && (forzar || !focusRef.current)) {
-          aplicarVentana(res.datos, res.desde, res.hasta, res.ultima, {
-            seguir: true,
             ajustarFechas: true,
           });
         }
@@ -529,6 +527,8 @@ export function HistorialOficialDetalle({
     return () => {
       cancelled = true;
     };
+    // Solo al cambiar equipo / zona de visualización
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     // Solo al cambiar equipo / zona de visualización, o al guardar una regularización
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [codigo, imei, displayTz.iana, aplicarVentana, recargaLecturas]);
@@ -555,8 +555,6 @@ export function HistorialOficialDetalle({
       cancelado = true;
     };
   }, [codigo, imei, recargaLecturas]);
-
-  useEffect(() => {
     if (focusRango == null) return;
     const fi = new Date(focusRango.desdeIso);
     const ff = new Date(focusRango.hastaIso);
@@ -631,6 +629,8 @@ export function HistorialOficialDetalle({
 
   const datosBase: DatoOficialHistorial[] = respuesta?.data.datos ?? [];
   const datosCompletos = useMemo(() => {
+    if (filtroVistaMs == null) return datosBase;
+  const datosCompletos = useMemo(() => {
     const base =
       filtroVistaMs == null
         ? datosBase
@@ -652,8 +652,6 @@ export function HistorialOficialDetalle({
         Date.parse(String(b.created_at ?? b.fecha ?? ''))
     );
   }, [datosBase, filtroVistaMs, puntosManuales, respuesta?.data.fecha_inicial, respuesta?.data.fecha_final]);
-
-  const filasTabla = useMemo(
     () => ordenarTablaDesc(datosCompletos),
     [datosCompletos]
   );
@@ -1243,6 +1241,8 @@ export function HistorialOficialDetalle({
                             <TableRow
                               key={claveFilaHistorial(row, idxGlobal)}
                               className={cn(
+                                nuevasClaves.has(claveLectura(row)) && 'bg-emerald-50'
+                              )}
                                 nuevasClaves.has(claveLectura(row)) && 'bg-emerald-50',
                                 row.regularizacion === true && 'bg-amber-50 dark:bg-amber-950/30'
                               )}
@@ -1259,8 +1259,6 @@ export function HistorialOficialDetalle({
                                   <span className="ml-2 text-[10px] uppercase tracking-wide text-amber-700 dark:text-amber-300">
                                     Regularización
                                   </span>
-                                )}
-                              </TableCell>
                               {tableKeysResolved.map((key) => {
                                 const texto = celdaVistaHistorial(
                                   row,
