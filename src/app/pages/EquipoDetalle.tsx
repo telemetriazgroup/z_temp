@@ -41,6 +41,10 @@ import {
 } from '../modules/alarma';
 import { DeviceAlarmasPanel } from '../components/DeviceAlarmasPanel';
 import { EquipoDetalleIffLayout } from '../components/EquipoDetalleIffLayout';
+import {
+  MarcaRegularizacion,
+  RegularizacionEquipo,
+} from '../components/RegularizacionEquipo';
 import { IncidentePanel } from '../components/FlotaEquipoAcciones';
 import { Tabs, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { esEquipoConControlTemperatura } from '../modules/control';
@@ -535,6 +539,11 @@ export default function EquipoDetalle() {
   const puedeMostrarControl = userMayControlTemperatura(user);
   const puedeMostrarAnalisis = userMayAnalisisTelemetria(user);
   const puedeIncidentes = userMayIncidentes(user);
+  const [recargaLecturas, setRecargaLecturas] = React.useState(0);
+  const alRegularizar = () => {
+    void refreshFleet();
+    setRecargaLecturas((n) => n + 1);
+  };
 
   if (!imei) {
     return (
@@ -684,6 +693,8 @@ export default function EquipoDetalle() {
               {dispositivo.en_defrost === true && (
                 <Badge variant="secondary">Defrost</Badge>
               )}
+              <MarcaRegularizacion at={dispositivo.regularizacion?.at} />
+              <RegularizacionEquipo dispositivo={dispositivo} onActualizado={alRegularizar} />
               {tieneUbicacion && (
                 <Button
                   variant="ghost"
@@ -730,6 +741,8 @@ export default function EquipoDetalle() {
           onVerEventoEnGrafica={verEventoEnGraficaPrincipal}
           mostrarControl={puedeMostrarControl}
           mostrarAnalisis={puedeMostrarAnalisis}
+          recargaLecturas={recargaLecturas}
+          onRegularizado={alRegularizar}
         />
       ) : (
         <>
@@ -831,6 +844,7 @@ export default function EquipoDetalle() {
             focusRango={historialFocus}
             zonaHoraria={dispositivo.zona_horaria}
             onMuestraReciente={onMuestraReciente}
+            recargaLecturas={recargaLecturas}
           />
           {puedeMostrarAnalisis && (
             <AnalisisTelemetriaPanel

@@ -1,7 +1,7 @@
 import express from 'express';
 import { ensureDashboardSchema } from '../db.js';
 import { getEnvios, getIncidentes } from '../alertEngine.js';
-import { getUserByUsername } from '../usersRepository.js';
+import { getUserByUsername, isSuperAdminUser } from '../usersRepository.js';
 import { getDeviceNameByRowKey } from '../deviceNamesRepository.js';
 import { deviceRowKey, MS_CICLO_ORIGEN, MS_ENTRE_ORIGENES } from '../telemetry.js';
 import { dispositivoPermitido, imeisDuplicadosEn } from '../asignacionEquipo.js';
@@ -32,6 +32,14 @@ import { listRecentLogins, getUserConnectionDetail } from './userActivity.js';
 import { appendAuditEvent } from '../auditLogRepository.js';
 import { resolveUserEffectiveImeis } from '../gruposEquiposRepository.js';
 import { eventAtOnOrAfterAccess } from '../deviceAccessPeriod.js';
+import {
+  aplicarSobreFlota,
+  borrarRegularizacion,
+  crearRegularizacion,
+  leerCamposRegularizacion,
+  listarRegularizacion,
+  validarMomentoRegularizacion,
+} from '../regularizacion.js';
 
 function resolveAccessUser(req) {
   const username = String(req.headers['x-ztrack-user'] ?? '').trim();
@@ -374,7 +382,7 @@ export function createDashboardRouter() {
       let dispositivos = [];
       let telemetryError = null;
       try {
-        dispositivos = await loadCurrentDispositivos();
+        dispositivos = await aplicarSobreFlota(await loadCurrentDispositivos());
       } catch (e) {
         telemetryError = e.message;
       }
@@ -439,6 +447,95 @@ export function createDashboardRouter() {
     );
   });
 
+  function superadminDe(req, res) {
+    const user = resolveAccessUser(req);
+    if (!user || !isSuperAdminUser(user)) {
+      res.status(403).json({ ok: false, error: 'Solo el superadmin regulariza un equipo' });
+      return null;
+    }
+    return user;
+  }
+
+  router.get('/regularizacion', async (req, res) => {
+    await conEquipo(req, res, req.query, async (params) => {
+      const puntos = await listarRegularizacion(`${params.codigo}-${params.imei}`);
+      return { puntos };
+    });
+  });
+
+  router.post('/regularizacion', async (req, res) => {
+    const actor = superadminDe(req, res);
+    if (!actor) return;
+    const codigo = String(req.body?.codigo ?? '').trim();
+    const imei = String(req.body?.imei ?? '').trim();
+    if (!codigo || !imei) {
+      return res.status(400).json({ ok: false, error: 'Falta codigo o imei' });
+    }
+    try {
+      const flota = await loadCurrentDispositivos();
+      const dispositivo = flota.find(
+        (d) =>
+          String(d.imei) === imei &&
+          String(d.codigo ?? '').toUpperCase() === codigo.toUpperCase()
+      );
+      if (!dispositivo) {
+        return res.status(404).json({ ok: false, error: 'Equipo no encontrado' });
+      }
+      if (String(dispositivo.estado_conexion).toLowerCase() === 'online') {
+        return res.status(409).json({
+          ok: false,
+          error: 'El equipo está online. La regularización es solo mientras no hay conexión.',
+        });
+      }
+      const { payload, errores } = leerCamposRegularizacion(req.body ?? {});
+      if (errores.length) {
+        return res.status(400).json({ ok: false, error: errores[0] });
+      }
+      const lecturaAt = req.body?.lectura_at || new Date().toISOString();
+      const fechaError = validarMomentoRegularizacion(lecturaAt);
+      if (fechaError) return res.status(400).json({ ok: false, error: fechaError });
+      const punto = await crearRegularizacion({
+        codigo: dispositivo.codigo,
+        imei: dispositivo.imei,
+        lecturaAt,
+        payload,
+        nota: req.body?.nota,
+        actor: actor.username,
+      });
+      appendAuditEvent({
+        actorUsername: actor.username,
+        actorId: actor.id,
+        action: 'device.regularizacion',
+        module: 'listado',
+        summary: `Regularizó ${dispositivo.codigo} ${dispositivo.imei}`,
+        detail: { imei: dispositivo.imei, codigo: dispositivo.codigo, lectura_at: punto.lectura_at },
+      });
+      res.json({ ok: true, punto });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message });
+    }
+  });
+
+  router.delete('/regularizacion/:id', async (req, res) => {
+    const actor = superadminDe(req, res);
+    if (!actor) return;
+    try {
+      const borrado = await borrarRegularizacion(String(req.params.id || ''));
+      if (!borrado) return res.status(404).json({ ok: false, error: 'No está esa regularización' });
+      appendAuditEvent({
+        actorUsername: actor.username,
+        actorId: actor.id,
+        action: 'device.regularizacion.quitar',
+        module: 'listado',
+        summary: `Quitó la regularización de ${borrado.codigo} ${borrado.imei}`,
+        detail: { id: borrado.id, imei: borrado.imei, codigo: borrado.codigo },
+      });
+      res.json({ ok: true });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message });
+    }
+  });
+
   router.post('/devices/:rowKey/review', async (req, res) => {
     try {
       const user = resolveAccessUser(req);
@@ -484,7 +581,7 @@ export function createDashboardRouter() {
       let telemetryError = null;
       let sync = null;
       try {
-        dispositivos = await loadCurrentDispositivos();
+        dispositivos = await aplicarSobreFlota(await loadCurrentDispositivos());
         sync = await getSyncState();
         if (dispositivos.length === 0) {
           telemetryError =

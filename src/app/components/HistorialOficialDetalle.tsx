@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchBuscarDatosOficiales } from '../api/datosOficiales';
+import { fetchRegularizacion } from '../api/regularizacion';
 import {
   claveLectura,
   fetchLecturasEnVivo,
@@ -123,6 +124,8 @@ interface Props {
   zonaHoraria?: string | null;
   /** Muestra oficial más reciente, para corregir un power_state falso. */
   onMuestraReciente?: (row: DatoOficialHistorial | null) => void;
+  /** Sube cuando el superadmin guarda una regularización. */
+  recargaLecturas?: number;
 }
 
 export function HistorialOficialDetalle({
@@ -134,6 +137,7 @@ export function HistorialOficialDetalle({
   sectionId = 'historial-oficial',
   zonaHoraria = null,
   onMuestraReciente,
+  recargaLecturas = 0,
 }: Props) {
   const { user } = useAuth();
   const esSuperUser = user?.superUser === true;
@@ -155,6 +159,7 @@ export function HistorialOficialDetalle({
   const [respuesta, setRespuesta] = useState<BuscarDatosOficialesResponse | null>(
     null
   );
+  const [puntosManuales, setPuntosManuales] = useState<DatoOficialHistorial[]>([]);
   useEffect(() => {
     if (!onMuestraReciente) return;
     const datos = respuesta?.data?.datos ?? [];
@@ -489,7 +494,8 @@ export function HistorialOficialDetalle({
   focusRef.current = focusRango;
 
   useEffect(() => {
-    if (focusRef.current) return;
+    const forzar = recargaLecturas > 0;
+    if (focusRef.current && !forzar) return;
     let cancelled = false;
     (async () => {
       const rango = rangoUltimasHorasInTz(HORAS_DEFECTO, displayTz);
@@ -503,7 +509,7 @@ export function HistorialOficialDetalle({
       setError(null);
       try {
         const res = await fetchLecturasRecientes(codigo, imei);
-        if (!cancelled && !focusRef.current) {
+        if (!cancelled && (forzar || !focusRef.current)) {
           aplicarVentana(res.datos, res.desde, res.hasta, res.ultima, {
             seguir: true,
             ajustarFechas: true,
@@ -523,9 +529,32 @@ export function HistorialOficialDetalle({
     return () => {
       cancelled = true;
     };
-    // Solo al cambiar equipo / zona de visualización
+    // Solo al cambiar equipo / zona de visualización, o al guardar una regularización
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [codigo, imei, displayTz.iana, aplicarVentana]);
+  }, [codigo, imei, displayTz.iana, aplicarVentana, recargaLecturas]);
+
+  useEffect(() => {
+    let cancelado = false;
+    void fetchRegularizacion(codigo, imei)
+      .then((body) => {
+        if (cancelado) return;
+        setPuntosManuales(
+          (body.puntos ?? []).map((punto) => ({
+            ...punto.payload,
+            created_at: punto.lectura_at,
+            fecha: punto.lectura_at,
+            regularizacion: true,
+            regularizacion_id: punto.id,
+          }))
+        );
+      })
+      .catch(() => {
+        if (!cancelado) setPuntosManuales([]);
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, [codigo, imei, recargaLecturas]);
 
   useEffect(() => {
     if (focusRango == null) return;
@@ -602,13 +631,27 @@ export function HistorialOficialDetalle({
 
   const datosBase: DatoOficialHistorial[] = respuesta?.data.datos ?? [];
   const datosCompletos = useMemo(() => {
-    if (filtroVistaMs == null) return datosBase;
-    return filtrarDatosPorRangoMs(
-      datosBase,
-      filtroVistaMs.desde,
-      filtroVistaMs.hasta
+    const base =
+      filtroVistaMs == null
+        ? datosBase
+        : filtrarDatosPorRangoMs(datosBase, filtroVistaMs.desde, filtroVistaMs.hasta);
+    const desde = Date.parse(respuesta?.data.fecha_inicial ?? '');
+    const hasta = Date.parse(respuesta?.data.fecha_final ?? '');
+    const ocupados = new Set(base.map((row) => claveLectura(row)));
+    const extra = puntosManuales.filter((row) => {
+      const t = Date.parse(String(row.created_at ?? row.fecha ?? ''));
+      if (Number.isNaN(t) || ocupados.has(claveLectura(row))) return false;
+      if (!Number.isNaN(desde) && t < desde) return false;
+      if (!Number.isNaN(hasta) && t > hasta) return false;
+      return true;
+    });
+    if (!extra.length) return base;
+    return [...base, ...extra].sort(
+      (a, b) =>
+        Date.parse(String(a.created_at ?? a.fecha ?? '')) -
+        Date.parse(String(b.created_at ?? b.fecha ?? ''))
     );
-  }, [datosBase, filtroVistaMs]);
+  }, [datosBase, filtroVistaMs, puntosManuales, respuesta?.data.fecha_inicial, respuesta?.data.fecha_final]);
 
   const filasTabla = useMemo(
     () => ordenarTablaDesc(datosCompletos),
@@ -1200,7 +1243,8 @@ export function HistorialOficialDetalle({
                             <TableRow
                               key={claveFilaHistorial(row, idxGlobal)}
                               className={cn(
-                                nuevasClaves.has(claveLectura(row)) && 'bg-emerald-50'
+                                nuevasClaves.has(claveLectura(row)) && 'bg-emerald-50',
+                                row.regularizacion === true && 'bg-amber-50 dark:bg-amber-950/30'
                               )}
                             >
                               <TableCell className="text-xs tabular-nums whitespace-nowrap sticky left-0 bg-card z-10">
@@ -1210,6 +1254,11 @@ export function HistorialOficialDetalle({
                                   zonaHoraria,
                                   tempUnidad,
                                   codigo
+                                )}
+                                {row.regularizacion === true && (
+                                  <span className="ml-2 text-[10px] uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                                    Regularización
+                                  </span>
                                 )}
                               </TableCell>
                               {tableKeysResolved.map((key) => {

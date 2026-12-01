@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import { query } from '../db.js';
 import { deviceRowKey, ultimaActualizacionMs } from '../telemetry.js';
 import { fetchHistorialRango, timestampRegistroHistorial } from '../historicalTelemetry.js';
+import { puntosRegularizacion } from '../regularizacion.js';
 
 const sqlPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../sql/006_lectura_reciente.sql');
 
@@ -195,6 +196,32 @@ async function traerYGuardar(codigo, imei, desde, hasta) {
   return filas;
 }
 
+async function anexarRegularizacion(rowKey, datos, desde, hasta) {
+  try {
+    const puntos = await puntosRegularizacion(rowKey, desde, hasta);
+    return mezclar(datos, puntos);
+  } catch (e) {
+    console.warn('[lecturas] regularizacion', rowKey, e.message);
+    return datos;
+  }
+}
+
+function mezclar(datos, puntos) {
+  const ocupados = new Set(
+    (datos ?? []).map((d) => new Date(d.created_at ?? d.fecha).getTime())
+  );
+  const extra = [];
+  for (const punto of puntos ?? []) {
+    const t = new Date(punto.created_at).getTime();
+    if (Number.isNaN(t) || ocupados.has(t)) continue;
+    extra.push(punto);
+    ocupados.add(t);
+  }
+  return [...(datos ?? []), ...extra].sort(
+    (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+  );
+}
+
 function respuesta(datos, extra) {
   const horas = datos.map((d) => new Date(d.created_at).getTime()).filter((n) => !Number.isNaN(n));
   const desde = horas.length ? new Date(Math.min(...horas)).toISOString() : null;
@@ -216,7 +243,17 @@ export async function lecturasRecientes({ codigo, imei }) {
       console.warn('[lecturas] relleno inicial', rowKey, e.message);
     }
     ultima = await ultimaDe(rowKey);
-    if (!ultima) return respuesta([], { ultima: null, fuente: 'local', completa: false });
+    if (!ultima) {
+      const solo = await anexarRegularizacion(rowKey, [], new Date(Date.now() - H12), new Date());
+      if (solo.length) {
+        return respuesta(solo, {
+          ultima: solo.at(-1).created_at,
+          fuente: 'local',
+          completa: false,
+        });
+      }
+      return respuesta([], { ultima: null, fuente: 'local', completa: false });
+    }
   }
   const desde = new Date(ultima.getTime() - H12);
   let datos = await leerEntre(rowKey, desde, ultima);
@@ -232,8 +269,11 @@ export async function lecturasRecientes({ codigo, imei }) {
       console.warn('[lecturas] relleno', rowKey, e.message);
     }
   }
+  const techo = new Date(Math.max(ultima.getTime(), Date.now()));
+  datos = await anexarRegularizacion(rowKey, datos, desde, techo);
+  const ultimaPunto = datos.at(-1)?.created_at ?? ultima.toISOString();
   return respuesta(datos, {
-    ultima: ultima.toISOString(),
+    ultima: ultimaPunto,
     fuente: 'local',
     completa: cobertura >= COBERTURA_MINIMA_MS,
   });
@@ -252,10 +292,13 @@ export async function lecturasDesde({ codigo, imei, after }) {
      ORDER BY lectura_at ASC`,
     [rowKey, desde]
   );
-  const datos = r.rows.map(puntoDesdeFila);
-  const ultimaIso = r.rows.at(-1)
-    ? new Date(r.rows.at(-1).lectura_at).toISOString()
-    : new Date(after).toISOString();
+  const datos = await anexarRegularizacion(
+    rowKey,
+    r.rows.map(puntoDesdeFila),
+    desde,
+    new Date()
+  );
+  const ultimaIso = datos.at(-1)?.created_at ?? new Date(after).toISOString();
   return respuesta(datos, { ultima: ultimaIso, fuente: 'local' });
 }
 
@@ -277,16 +320,29 @@ export async function lecturasEnVivo({ codigo, imei, after }) {
   const desde = ancla
     ? new Date(Math.max(ancla.getTime(), piso.getTime()))
     : new Date(hasta.getTime() - H12);
+  let falloApi = null;
   try {
     await traerYGuardar(codigo, imei, desde, hasta);
   } catch (e) {
-    const err = new Error(e.message || 'La API externa no respondió');
+    falloApi = e;
+  }
+  let datos = [];
+  if (!falloApi) {
+    datos = pantallaOk
+      ? await leerEntre(rowKey, pantallaOk, new Date(hasta.getTime() + 60_000))
+      : await leerPosteriores(rowKey, ultima);
+  }
+  datos = await anexarRegularizacion(
+    rowKey,
+    datos,
+    pantallaOk ?? ultima ?? piso,
+    hasta
+  );
+  if (falloApi && !datos.some((d) => d.regularizacion)) {
+    const err = new Error(falloApi.message || 'La API externa no respondió');
     err.status = 502;
     throw err;
   }
-  const datos = pantallaOk
-    ? await leerEntre(rowKey, pantallaOk, new Date(hasta.getTime() + 60_000))
-    : await leerPosteriores(rowKey, ultima);
   const ultimaIso = datos.at(-1)?.created_at ?? ultima?.toISOString() ?? null;
   return respuesta(datos, { ultima: ultimaIso, fuente: 'api' });
 }
@@ -350,6 +406,6 @@ export async function lecturasRango({ codigo, imei, desde, hasta }) {
   if (ini.getTime() < limite - 60_000 || fin.getTime() - ini.getTime() > H24) {
     return { fuente: 'externa', datos: [] };
   }
-  const datos = await leerEntre(rowKey, ini, fin);
+  const datos = await anexarRegularizacion(rowKey, await leerEntre(rowKey, ini, fin), ini, fin);
   return respuesta(datos, { ultima: ultima?.toISOString() ?? null, fuente: 'local' });
 }

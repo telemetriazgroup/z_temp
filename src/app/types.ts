@@ -274,6 +274,13 @@ export interface DispositivoUltimoEstado {
   en_rango: boolean | null;
   en_defrost: boolean | null;
   ultimo_dato: UltimoDatoDispositivo;
+  /** Lectura cargada por el superadmin mientras el equipo no está online. */
+  regularizacion?: {
+    id: string;
+    at: string;
+    nota?: string | null;
+    actor?: string | null;
+  } | null;
   /** Asignado en cliente al unificar respuestas de varias APIs. */
   codigo?: DispositivoOrigenCodigo;
 }
