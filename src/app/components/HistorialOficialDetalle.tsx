@@ -136,6 +136,7 @@ export function HistorialOficialDetalle({
   sectionId = 'historial-oficial',
   zonaHoraria = null,
   onMuestraReciente,
+  recargaLecturas = 0,
 }: Props) {
   const { user } = useAuth();
   const esSuperUser = user?.superUser === true;
