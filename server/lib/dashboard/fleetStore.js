@@ -1,5 +1,6 @@
 import { query } from '../db.js';
 import {
+  conexionCoherente,
   deviceRowKey,
   mergeStarcoolOrigenes,
   ultimaActualizacionMs,
@@ -16,15 +17,15 @@ function mapRow(row) {
     row.payload != null && typeof row.payload === 'object' ? row.payload : {};
   const ausente = row.ausente_api === true;
   const minutos = minutosDesde(payload.ultima_actualizacion);
+  const coherente = ausente ? null : conexionCoherente(payload);
   return {
     ...payload,
     imei: payload.imei ?? row.imei,
     codigo: payload.codigo ?? row.codigo ?? null,
-    minutos_desde_ultimo_dato:
-      minutos ?? payload.minutos_desde_ultimo_dato ?? null,
-    estado_conexion: ausente
-      ? 'historial'
-      : payload.estado_conexion ?? 'offline',
+    minutos_desde_ultimo_dato: ausente
+      ? (minutos ?? payload.minutos_desde_ultimo_dato ?? null)
+      : coherente.minutos_desde_ultimo_dato,
+    estado_conexion: ausente ? 'historial' : coherente.estado_conexion,
     ausente_api: ausente,
     ausente_desde: row.ausente_desde
       ? new Date(row.ausente_desde).toISOString()

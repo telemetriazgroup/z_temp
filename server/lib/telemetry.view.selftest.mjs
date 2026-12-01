@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
-import { grupoDelMinuto, listTelemetrySources, resumenFlota, urlDeFlota } from './telemetry.js';
+import {
+  conexionCoherente,
+  estadoConexionDesdeFecha,
+  grupoDelMinuto,
+  listTelemetrySources,
+  resumenFlota,
+  urlDeFlota,
+} from './telemetry.js';
 
 const tunel = urlDeFlota('http://161.132.53.51:9051', '/Tunel/ultimo_estado_dispositivos/');
 const termo = urlDeFlota('http://161.132.53.51:9051', '/TermoKing/ultimo_estado_dispositivos/');
@@ -50,5 +57,23 @@ assert.ok(par.indices.every((i) => i >= 0));
 assert.ok(impar.indices.every((i) => i >= 0));
 assert.equal(par.par, true);
 assert.equal(impar.par, false);
+
+const ahora = new Date('2026-12-01T06:45:00-05:00');
+assert.equal(estadoConexionDesdeFecha('2026-12-01T06:40:00', ahora), 'online');
+assert.equal(estadoConexionDesdeFecha('2026-11-30T17:24:00', ahora), 'wait');
+assert.equal(estadoConexionDesdeFecha('2026-11-30T15:17:00', ahora), 'wait');
+assert.equal(estadoConexionDesdeFecha('2026-11-29T15:52:18.583000', ahora), 'offline');
+const imei = conexionCoherente(
+  {
+    imei: '866782043513650',
+    estado_conexion: 'online',
+    minutos_desde_ultimo_dato: 8.7,
+    ultima_actualizacion: '2026-11-29T15:52:18.583000',
+  },
+  ahora
+);
+assert.equal(imei.estado_conexion, 'offline');
+assert.ok(imei.minutos_desde_ultimo_dato > 24 * 60);
+assert.equal(conexionCoherente({ ausente_api: true, estado_conexion: 'online' }, ahora).estado_conexion, 'online');
 
 console.log('telemetry-view ok');

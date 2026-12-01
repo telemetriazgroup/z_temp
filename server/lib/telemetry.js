@@ -33,6 +33,28 @@ export function ultimaActualizacionMs(value) {
   return new Date(`${s}-05:00`).getTime();
 }
 
+/** La misma regla de los enlaces: online hasta 30 min, wait hasta 24 h, después offline. */
+export function estadoConexionDesdeFecha(ultima, now = new Date()) {
+  const ms = ultimaActualizacionMs(ultima);
+  if (Number.isNaN(ms)) return 'offline';
+  const minutos = (now.getTime() - ms) / 60000;
+  if (minutos <= 30) return 'online';
+  if (minutos <= 24 * 60) return 'wait';
+  return 'offline';
+}
+
+export function conexionCoherente(dispositivo, now = new Date()) {
+  if (!dispositivo || dispositivo.ausente_api === true) return dispositivo;
+  const ultima = dispositivo.ultima_actualizacion;
+  const ms = ultimaActualizacionMs(ultima);
+  const minutos = Number.isNaN(ms) ? null : Math.round(((now.getTime() - ms) / 60000) * 10) / 10;
+  return {
+    ...dispositivo,
+    estado_conexion: estadoConexionDesdeFecha(ultima, now),
+    minutos_desde_ultimo_dato: minutos,
+  };
+}
+
 export function preferirEntreStarcool(a, b) {
   const aVivo = a.ausente_api !== true && a.estado_conexion !== 'historial';
   const bVivo = b.ausente_api !== true && b.estado_conexion !== 'historial';
@@ -164,10 +186,12 @@ async function fetchSource(source, { timeoutMs = 50_000 } = {}) {
     if (!json?.data?.dispositivos || !Array.isArray(json.data.dispositivos)) {
       throw new Error('Respuesta inválida');
     }
-    const dispositivos = json.data.dispositivos.map((d) => ({
-      ...d,
-      codigo: source.codigo,
-    }));
+    const dispositivos = json.data.dispositivos.map((d) =>
+      conexionCoherente({
+        ...d,
+        codigo: source.codigo,
+      })
+    );
     return {
       codigo: source.codigo,
       url: source.url,
