@@ -118,7 +118,7 @@ export default function WhatsAppAlertas() {
   const [hasta, setHasta] = useState('');
   const [espera, setEspera] = useState('2');
   const esperaTocada = useRef(false);
-  const [charlaMin, setCharlaMin] = useState('3');
+  const [charlaMin, setCharlaMin] = useState('1');
   const charlaTocada = useRef(false);
   const [telefonoDesarrollo, setTelefonoDesarrollo] = useState('');
   const telefonoTocado = useRef(false);
@@ -201,7 +201,7 @@ export default function WhatsAppAlertas() {
       toast.error('Agregue el número del asistente');
       return;
     }
-    const blob = await imagenGuiaAsistente(digitos, Number(charlaMin) || 3);
+    const blob = await imagenGuiaAsistente(digitos, Number(charlaMin) || 1);
     const url = URL.createObjectURL(blob);
     const enlace = document.createElement('a');
     enlace.href = url;
@@ -461,8 +461,9 @@ export default function WhatsAppAlertas() {
           <section className="rounded-lg border p-4 space-y-2">
             <h2 className="font-semibold">Consulta después de etiquetar</h2>
             <p className="text-sm text-muted-foreground">
-              Minutos que la conversación sigue abierta después de etiquetar al asistente. Si no escribe en ese
-              tiempo, tiene que etiquetarlo de nuevo. Mínimo 1, máximo 30.
+              Minutos en que el asistente contesta sin una etiqueta nueva. El valor de fábrica es 1. Pasado ese
+              tiempo hay que etiquetarlo otra vez. Aunque no lo etiqueten, sigue leyendo el grupo: si nombran un
+              caso abierto y dicen que lo atienden, lo anota y el aviso espera al seguimiento. Mínimo 1, máximo 30.
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Input
@@ -519,7 +520,7 @@ export default function WhatsAppAlertas() {
                   y sus respuestas quedan en el historial; no hace falta volver a leerlo. Las alertas de
                   WhatsApp a cada número van de 5:00 a 22:00. El correo no usa ese horario. Si alguien etiqueta al asistente, la búsqueda es solo entre los
                   equipos agregados a ese grupo. Si etiqueta y no escribe un nombre, el asistente no contesta.
-                  Si pasa el tiempo configurado sin consulta, tiene que etiquetar de nuevo.
+                  Si pasa el minuto configurado sin consulta, tiene que etiquetar de nuevo. Sin etiqueta, el asistente igual lee el grupo y anota si atienden un caso abierto.
                 </p>
               </div>
               <Button variant="outline" onClick={() => leerGrupos()}>

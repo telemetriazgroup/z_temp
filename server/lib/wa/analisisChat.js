@@ -340,7 +340,7 @@ function quitarEstadoEncendido(texto) {
 function textoSinCobertura(since, narrado, now) {
   const cuando = since ? ` desde ${horaConversada(since, now)}` : '';
   const obs = quitarEstadoEncendido(narrado?.texto);
-  const base = `Está sin cobertura${cuando}. Gráfica de 12 horas.`;
+  const base = `Está sin cobertura${cuando}. Validar que el equipo puede estar apagado. Gráfica de 12 horas.`;
   return obs ? `${base}\nObservaciones: ${obs}` : base;
 }
 

@@ -99,5 +99,5 @@ export function textoCoberturaInestable(since, now = new Date()) {
     }).format(fecha);
     cuando = ` desde ${texto}`;
   }
-  return `Cobertura inestable. No se tiene información actualizada del equipo${cuando}. La gráfica muestra las últimas 12 horas que el equipo sí transmitió.`;
+  return `Cobertura inestable. No se tiene información actualizada del equipo${cuando}. Validar que el equipo puede estar apagado. La gráfica muestra las últimas 12 horas que el equipo sí transmitió.`;
 }

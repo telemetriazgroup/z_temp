@@ -36,7 +36,7 @@ import {
 } from './asistenteLogica.js';
 import { horaConversada, relatoParaGrupo } from './analisisChat.js';
 import { decisionDeAlerta, horasTexto, marcaCobertura, textoCoberturaInestable, textoRecuperacionGrupo } from './cobertura.js';
-import { charlaMs, leerAjustesWa } from './ajustes.js';
+import { charlaMs, dentroDeVentana, leerAjustesWa } from './ajustes.js';
 import { jidDeTelefono } from './telefono.js';
 import { encolarTexto, ultimaOmision } from './outbox.js';
 import { claveDe, marcaHora } from './entregaGrupo.js';
@@ -1448,7 +1448,7 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
 
 function criterioDe(kind) {
   if (kind === 'fuera_linea') {
-    return 'Cobertura inestable: solo si lleva más de 2 horas en WAIT, OFFLINE o sin trama reciente. No se concluye que la temperatura esté normal. Si el umbral del grupo es mayor, espera ese umbral.';
+    return 'Cobertura inestable: solo si lleva más de 2 horas en WAIT, OFFLINE o sin trama reciente. No se concluye que la temperatura esté normal. El aviso pide validar que el equipo puede estar apagado. Si el umbral del grupo es mayor, espera ese umbral.';
   }
   if (kind === 'apagado') return 'El equipo figura apagado. Avisa al cumplir el umbral de apagado.';
   if (kind === 'fuera_rango') {
@@ -1953,7 +1953,8 @@ function charlaViva(jid, autor, ahora) {
   const clave = claveCharla(jid, autor);
   const charla = charlas.get(clave);
   if (!charla) return null;
-  if (ahora - charla.ultimo > charlaMs()) {
+  const inicio = charla.desde || charla.ultimo;
+  if (!dentroDeVentana(inicio, ahora, charlaMs())) {
     charlas.delete(clave);
     return null;
   }
@@ -2235,9 +2236,18 @@ async function enviarGraficaElegida(jid, autor, ficha) {
   }
 }
 
-function guardarCharla(jid, autor, opciones) {
+function guardarCharla(jid, autor, opciones, { renovar = false } = {}) {
   if (!autor) return;
-  charlas.set(claveCharla(jid, autor), { opciones, ultimo: Date.now() });
+  const clave = claveCharla(jid, autor);
+  const previa = charlas.get(clave);
+  const ahora = Date.now();
+  const inicio = previa?.desde || previa?.ultimo;
+  const viva = previa && dentroDeVentana(inicio, ahora, charlaMs());
+  charlas.set(clave, {
+    opciones,
+    ultimo: ahora,
+    desde: renovar || !viva ? ahora : inicio,
+  });
 }
 
 async function abrirBusqueda(jid, autor, texto, flota, indice) {
@@ -2286,12 +2296,13 @@ function equiposEnObservacion(jid) {
   return [...vistos.values()];
 }
 
-async function anotarAtencionGrupo({ jid, autor, texto }) {
+async function anotarAtencionGrupo({ jid, autor, texto, puedeResponder = false }) {
   const equipos = equiposEnObservacion(jid);
   if (!equipos.length) return false;
   const rec = reconocerAtencion(texto, equipos);
   if (rec.tipo === 'ninguno') return false;
   if (rec.tipo === 'varios') {
+    if (!puedeResponder) return false;
     responderGrupo(jid, 'Hay más de un equipo en observación con ese nombre. Indique el ZGRU.', autor);
     return true;
   }
@@ -2330,7 +2341,8 @@ async function anotarAtencionGrupo({ jid, autor, texto }) {
 export async function atenderMencionGrupo({ msg, client, jid }) {
   const ahora = Date.now();
   for (const [clave, charla] of charlas) {
-    if (ahora - charla.ultimo > charlaMs()) charlas.delete(clave);
+    const inicio = charla.desde || charla.ultimo;
+    if (!dentroDeVentana(inicio, ahora, charlaMs())) charlas.delete(clave);
   }
   const autor = autorDe(msg);
   const textoPrevio = String(msg?.body || '').trim();
@@ -2339,15 +2351,24 @@ export async function atenderMencionGrupo({ msg, client, jid }) {
     void guardarMensajesDeVentana(jid, autor, textoPrevio).catch((e) => console.warn('[wa] ventana', e.message));
   }
   const mencionado = await mencionaAlBot(msg, client);
+  if (mencionado && autor) {
+    const previa = charlas.get(claveCharla(jid, autor));
+    guardarCharla(jid, autor, previa?.opciones || [], { renovar: true });
+  }
+  const charla = charlaViva(jid, autor, ahora);
   if (!mencionado && textoPrevio) {
-    const atendido = await anotarAtencionGrupo({ jid, autor, texto: textoPrevio }).catch((e) => {
+    const atendido = await anotarAtencionGrupo({
+      jid,
+      autor,
+      texto: textoPrevio,
+      puedeResponder: Boolean(charla),
+    }).catch((e) => {
       console.warn('[wa-grupo] atencion', e.message);
       return false;
     });
     if (atendido) return;
   }
   if (autor) await recordarTelefonoAutor(client, autor);
-  const charla = charlaViva(jid, autor, ahora);
   if (!mencionado && !charla) {
     const ids = idsMencionados(msg);
     if (ids.length || String(msg?.body || '').includes('@')) {

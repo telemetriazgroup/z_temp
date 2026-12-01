@@ -135,7 +135,7 @@ function altoBurbuja(ctx: CanvasRenderingContext2D, textos: string[], ancho: num
   return 16 + lineas.length * 20 + 8;
 }
 
-export function imagenGuiaAsistente(numero: string, minutosConsulta = 3): Promise<Blob> {
+export function imagenGuiaAsistente(numero: string, minutosConsulta = 1): Promise<Blob> {
   const visible = formatoTelefono(numero) || numero.trim();
   const mencion = '@asistente_desarrollo';
   const ancho = 1080;

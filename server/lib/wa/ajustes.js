@@ -7,7 +7,7 @@ const MAX_SEG = 10;
 const DEF_SEG = 2;
 const MIN_CHARLA = 1;
 const MAX_CHARLA = 30;
-const DEF_CHARLA = 3;
+const DEF_CHARLA = 1;
 
 function acotar(valor) {
   const n = Number(valor);
@@ -73,4 +73,12 @@ export function gapChatMs() {
 
 export function charlaMs() {
   return leerAjustesWa().charlaMin * 60 * 1000;
+}
+
+/** La ventana se cuenta desde la etiqueta, no se alarga con cada mensaje. */
+export function dentroDeVentana(desde, ahora, ventanaMs) {
+  const t = Number(desde);
+  const v = Number(ventanaMs);
+  if (!Number.isFinite(t) || !Number.isFinite(v)) return false;
+  return ahora - t <= v;
 }

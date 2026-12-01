@@ -28,6 +28,7 @@ const texto = textoCoberturaInestable(viejo, ahora);
 assert.equal(texto.toLowerCase().includes('cobertura inestable'), true);
 assert.equal(texto.toLowerCase().includes('todo está normal'), false);
 assert.equal(texto.toLowerCase().includes('información actualizada'), true);
+assert.equal(texto.toLowerCase().includes('puede estar apagado'), true);
 
 const pronto = decisionDeAlerta({ condicion: 'fuera_linea', horas: 2.4, umbral: 3, enVentana: true, yaEnviado: false, suspendida: false });
 assert.equal(pronto.enviar, false);

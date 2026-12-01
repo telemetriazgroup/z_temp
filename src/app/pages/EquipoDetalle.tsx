@@ -357,6 +357,7 @@ export default function EquipoDetalle() {
     desdeIso: string;
     hastaIso: string;
   } | null>(null);
+  const [recargaLecturas, setRecargaLecturas] = useState(0);
 
   const verEventoEnGraficaPrincipal = useCallback(
     (rango: { since: string; until: string }) => {
@@ -501,6 +502,11 @@ export default function EquipoDetalle() {
     },
     [imei, fetchDispositivoActual]
   );
+
+  const alRegularizar = useCallback(() => {
+    setRecargaLecturas((n) => n + 1);
+    void consultarActualizacion(false);
+  }, [consultarActualizacion]);
 
   const imeisRepetidos = useMemo(
     () => imeisDuplicados(flotaData?.data?.dispositivos ?? []),
