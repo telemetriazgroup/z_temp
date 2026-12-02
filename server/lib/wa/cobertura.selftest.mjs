@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { decisionDeAlerta, marcaCobertura } from './cobertura.js';
+import { decisionDeAlerta, leyendaVuelta, marcaCobertura, referenciaCobertura } from './cobertura.js';
 import { textoCoberturaInestable } from './cobertura.js';
 
 const ahora = new Date('2026-11-27T16:39:00.000Z');
@@ -40,5 +40,37 @@ assert.equal(listo.enviar, true);
 const normal = decisionDeAlerta({ condicion: null, horas: 0, umbral: 3, enVentana: true, yaEnviado: false, suspendida: false });
 assert.equal(normal.enviar, false);
 assert.equal(normal.motivo.includes('Sin condición'), true);
+
+assert.equal(leyendaVuelta('fuera_rango'), 'EQUIPO VOLVIO A RANGO');
+assert.equal(leyendaVuelta('fuera_linea'), 'EQUIPO VOLVIO A COBERTURA');
+assert.equal(leyendaVuelta('apagado'), null);
+
+const aviso = new Date('2026-12-02T10:10:00-05:00');
+const cobertura = referenciaCobertura({
+  flota: '2026-12-02T06:10:00-05:00',
+  guardado: null,
+  ultimaLectura: '2026-12-02T08:15:00-05:00',
+  now: aviso,
+});
+assert.equal(cobertura.since, new Date('2026-12-02T08:15:00-05:00').toISOString());
+assert.ok(cobertura.horas < 4);
+assert.equal(
+  decisionDeAlerta({
+    condicion: 'fuera_linea',
+    horas: cobertura.horas,
+    umbral: 4,
+    enVentana: true,
+    yaEnviado: false,
+    suspendida: false,
+  }).enviar,
+  false
+);
+const guardada = referenciaCobertura({
+  flota: '2026-12-02T06:10:00-05:00',
+  guardado: '2026-12-02T08:15:00-05:00',
+  ultimaLectura: null,
+  now: aviso,
+});
+assert.equal(guardada.since, new Date('2026-12-02T08:15:00-05:00').toISOString());
 
 console.log('cobertura ok');

@@ -590,7 +590,21 @@ function marcaRecuperacion(marcaMs, x, minT, maxT, techo, piso) {
   );
 }
 
-function svgGrafica(puntos, titulo, tramos = [], sombra, banda = null, marcaMs = null) {
+function selloVuelta(leyenda, izquierda, techo, derecha, piso) {
+  const texto = String(leyenda || '').trim();
+  if (!texto) return '';
+  const ancho = derecha - izquierda;
+  const alto = piso - techo;
+  const cx = izquierda + ancho / 2;
+  const cy = techo + alto / 2;
+  return (
+    `<rect x="${izquierda.toFixed(1)}" y="${techo.toFixed(1)}" width="${ancho.toFixed(1)}" height="${alto.toFixed(1)}" fill="#2563eb" fill-opacity="0.14"/>` +
+    `<rect x="${izquierda.toFixed(1)}" y="${(cy - 42).toFixed(1)}" width="${ancho.toFixed(1)}" height="84" fill="#ffffff" fill-opacity="0.88"/>` +
+    `<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" font-family="DejaVu Sans" font-size="46" font-weight="700" fill="#1d4ed8" text-anchor="middle" dominant-baseline="middle" textLength="${(ancho * 0.94).toFixed(1)}" lengthAdjust="spacingAndGlyphs">${escapeXml(texto)}</text>`
+  );
+}
+
+function svgGrafica(puntos, titulo, tramos = [], sombra, banda = null, marcaMs = null, sello = null) {
   const W = 820;
   const H = 500;
   const L = 52;
@@ -675,8 +689,9 @@ function svgGrafica(puntos, titulo, tramos = [], sombra, banda = null, marcaMs =
   <line x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}" stroke="#999"/>
   ${paths}
   ${etiquetasRetorno}
-  ${marcaRecuperacion(marcaMs, x, minT, maxT, T, H - B)}
+  ${sello ? '' : marcaRecuperacion(marcaMs, x, minT, maxT, T, H - B)}
   ${ejes}
+  ${selloVuelta(sello, L, T, W - R, H - B)}
 </svg>`;
 }
 
@@ -727,12 +742,13 @@ function adelgazar(puntos, tope = 80) {
 }
 
 export async function graficaHoras(e, horas, opts = {}) {
-  const { filas, origen, nota } = await filasHistorial(e, horas);
+  const { filas, origen, nota } = await filasHistorial(e, horas, { ancla: opts.ancla });
   let puntos = dedupePuntos(filas.map((row) => puntoDe(row)).filter((p) => p.at));
   let fuente = origen;
   if (puntos.length < 2) {
     const local = dedupePuntos(await muestrasLocales(e.imei, null, 400));
-    const ancla = anclaConexion(e).getTime();
+    const pedida = opts.ancla ? new Date(opts.ancla).getTime() : NaN;
+    const ancla = Number.isFinite(pedida) ? pedida : anclaConexion(e).getTime();
     const desde = ancla - horas * 3600000;
     const enVentana = local.filter((p) => {
       const t = new Date(p.at).getTime();
@@ -785,7 +801,8 @@ export async function graficaHoras(e, horas, opts = {}) {
     tramos,
     esDoceHoras ? { suave: true, opacidad: 0.4 } : undefined,
     { bajo: Number(bandaCfg?.min ?? 4), alto: Number(bandaCfg?.max ?? 4) },
-    marca
+    marca,
+    opts.leyenda || null
   );
   if (!svg) {
     return { texto: `*${etiqueta(e)}*\nLas muestras no traen temperaturas.\n\n${PIE_MENU}` };
@@ -964,8 +981,9 @@ export async function textoUltimoDato(e, username) {
   return lineas.join('\n');
 }
 
-export async function filasHistorial(e, horas) {
-  const ancla = anclaConexion(e);
+export async function filasHistorial(e, horas, opts = {}) {
+  const pedida = opts.ancla ? new Date(opts.ancla) : null;
+  const ancla = pedida && !Number.isNaN(pedida.getTime()) ? pedida : anclaConexion(e);
   const nota = notaConexion(e, ancla);
   try {
     const local = await lecturasParaAlerta({

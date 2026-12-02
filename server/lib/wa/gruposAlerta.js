@@ -14,6 +14,7 @@ import {
   sinceFueraCorregido,
 } from '../historicalTelemetry.js';
 import { lecturasDesde } from '../lecturas/recientes.js';
+import { parseTelemetryTimestamp } from '../timezone.js';
 import { ajusteDefrostAlerta } from '../analisis/defrostAlerta.js';
 import { resolveRangoOptsForDevice } from '../deviceAlertConfigRepository.js';
 import { getSmtpConfig } from '../smtpRepository.js';
@@ -36,7 +37,7 @@ import {
   tocaRevisar,
 } from './asistenteLogica.js';
 import { horaConversada, relatoParaGrupo } from './analisisChat.js';
-import { decisionDeAlerta, horasTexto, marcaCobertura, textoCoberturaInestable, textoRecuperacionGrupo } from './cobertura.js';
+import { decisionDeAlerta, horasTexto, leyendaVuelta, marcaCobertura, referenciaCobertura, textoCoberturaInestable, textoRecuperacionGrupo } from './cobertura.js';
 import { charlaMs, dentroDeVentana, leerAjustesWa } from './ajustes.js';
 import { jidDeTelefono } from './telefono.js';
 import { encolarTexto, ultimaOmision } from './outbox.js';
@@ -153,6 +154,7 @@ function enviosAbiertosDe(avisos, jid, rowKey) {
       since: previo.since || previo.at || null,
       menciones: Array.isArray(previo.menciones) ? previo.menciones : [],
       huboRespuesta: previo.huboRespuesta === true,
+      mensajeId: previo.mensajeId || null,
     });
   }
   return out;
@@ -586,6 +588,47 @@ async function anclarFueraDeRango(dispositivo, now, guardado) {
   return sinceFueraCorregido({ guardado, datos, now, rangoOpts: opts });
 }
 
+function marcaMasNueva(rows) {
+  let mejor = NaN;
+  for (const row of rows || []) {
+    const t = parseTelemetryTimestamp(row?.created_at || row?.fecha || row?.lectura_at);
+    if (Number.isFinite(t) && (Number.isNaN(mejor) || t > mejor)) mejor = t;
+  }
+  return Number.isFinite(mejor) ? new Date(mejor).toISOString() : null;
+}
+
+/** Última trama dentro de las 12 h, aunque la flota siga mostrando una hora anterior. */
+async function ultimaLecturaDeCobertura(dispositivo, now, { confirmar = false } = {}) {
+  if (!dispositivo?.imei || !dispositivo?.codigo) return null;
+  const after = new Date(now.getTime() - 12 * 60 * 60 * 1000).toISOString();
+  let local = null;
+  try {
+    const guardadas = await lecturasDesde({
+      codigo: dispositivo.codigo,
+      imei: dispositivo.imei,
+      after,
+    });
+    local = marcaMasNueva(guardadas.datos);
+  } catch {
+    local = null;
+  }
+  if (!confirmar) return local;
+  try {
+    const hist = await fetchHistorialUltimasHoras(dispositivo.codigo, dispositivo.imei, 12, now);
+    const api = marcaMasNueva(hist?.datos);
+    const marcas = [local, api].map((v) => new Date(v || 0).getTime()).filter((t) => Number.isFinite(t) && t > 0);
+    if (!marcas.length) return null;
+    return new Date(Math.max(...marcas)).toISOString();
+  } catch {
+    return local;
+  }
+}
+
+async function anclarCobertura(dispositivo, now, guardado, flotaSince, opts = {}) {
+  const ultima = await ultimaLecturaDeCobertura(dispositivo, now, opts);
+  return referenciaCobertura({ flota: flotaSince, guardado, ultimaLectura: ultima, now });
+}
+
 function tituloEvento(kind) {
   if (kind === 'apagado') return 'Apagado';
   if (kind === 'fuera_linea') return 'Cobertura inestable';
@@ -924,6 +967,24 @@ async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kin
       return false;
     }
   }
+  if (kind === 'fuera_linea') {
+    const guardado = avisos.episodios?.[claveEp]?.kind === 'fuera_linea' ? avisos.episodios[claveEp].since : null;
+    const ancla = await anclarCobertura(dispositivo, now, guardado, dispositivo.ultima_actualizacion || null, {
+      confirmar: true,
+    });
+    if (!ancla.since || !(Number(ancla.horas) >= umbral)) {
+      if (ancla.since) avisos.episodios[claveEp] = { kind, since: ancla.since };
+      return false;
+    }
+    avisos.episodios[claveEp] = { kind, since: ancla.since };
+    equipo.ultima_actualizacion = ancla.since;
+    equipo.minutos_desde_ultimo_dato = ancla.horas * 60;
+    equipo._flota = {
+      ...dispositivo,
+      ultima_actualizacion: ancla.since,
+      minutos_desde_ultimo_dato: ancla.horas * 60,
+    };
+  }
   const verificado = await relatoParaGrupo(equipo, { alertaAutomatica: true }).catch(() => ({ texto: '' }));
   const horasReales = Number(verificado.horasEvento);
   const eventoOk = verificado.kindEvento === kind && Number.isFinite(horasReales) && horasReales >= umbral;
@@ -953,6 +1014,7 @@ async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kin
   }
   const grafica = await graficaHoras(equipo, 12, {
     titulo: '12 h',
+    ancla: kind === 'fuera_linea' ? equipo.ultima_actualizacion : undefined,
     episodio: since ? { tipo: kind === 'apagado' ? 'apagado' : 'fuera', desde: since } : null,
   }).catch(() => null);
   if (!grafica?.media) {
@@ -1216,56 +1278,64 @@ async function despacharColaGrupo({ avisos, activos, porClave, porImei, indice, 
   return toco;
 }
 
+function citaDelAviso(cfg, rowKey, envio) {
+  if (envio?.mensajeId) return envio.mensajeId;
+  return idGraficaDe({ jid: cfg.jid, rowKey, kind: envio?.kind })?.id || null;
+}
+
 async function publicarVuelta({ cfg, dispositivo, indice, now, avisos, abiertos }) {
   const equipo = equipoParaGrafica(dispositivo, indice);
   const nombre = nombreVisible(equipo.nombre);
   const ahora = estadoActualDe(dispositivo);
-  const relato = abiertos
-    .map((envio) =>
-      textoRecuperacionGrupo({
-        kind: envio.kind,
-        horas: horasEntre(envio.since, now),
-        desde: envio.since ? fechaCorta(envio.since) : '',
-        hasta: fechaCorta(now.toISOString()),
-        ahora,
-        agradecio: envio.huboRespuesta === true,
-      })
-    )
-    .join('\n');
-  const guardadas = abiertos.flatMap((envio) => envio.menciones || []);
-  const menciones = [...new Set((guardadas.length ? guardadas : cfg.menciones || []).map(String))].filter((jid) =>
-    jid.includes('@')
-  );
-  const texto = armarAviso({
-    saludo: saludoDeMenciones(cfg, now),
-    marcas: textoMenciones(menciones),
-    nombre,
-    relato,
-  });
+  const rowKey = deviceRowKey(dispositivo);
+  const relatos = [];
+  for (const envio of abiertos) {
+    const relato = textoRecuperacionGrupo({
+      kind: envio.kind,
+      horas: horasEntre(envio.since, now),
+      desde: envio.since ? fechaCorta(envio.since) : '',
+      hasta: fechaCorta(now.toISOString()),
+      ahora,
+      agradecio: envio.huboRespuesta === true,
+    });
+    relatos.push(relato);
+    const guardadas = Array.isArray(envio.menciones) ? envio.menciones : [];
+    const menciones = [...new Set((guardadas.length ? guardadas : cfg.menciones || []).map(String))].filter((jid) =>
+      jid.includes('@')
+    );
+    const texto = armarAviso({
+      saludo: saludoDeMenciones(cfg, now),
+      marcas: textoMenciones(menciones),
+      nombre,
+      relato,
+    });
+    const grafica = await graficaHoras(equipo, 12, {
+      titulo: '12 h',
+      recuperacion: now.toISOString(),
+      leyenda: leyendaVuelta(envio.kind),
+    }).catch(() => null);
+    anotarHistorialGrupo(cfg.jid, texto, 'vuelta');
+    encolarAviso(cfg.jid, texto, {
+      tipo: 'vuelta_grupo',
+      media: grafica?.media,
+      mentions: menciones.length ? menciones : undefined,
+      quotedMessageId: citaDelAviso(cfg, rowKey, envio),
+      clave: claveDe({
+        jid: cfg.jid,
+        rowKey,
+        kind: envio.kind || 'vuelta',
+        marca: envio.since || now.toISOString(),
+        pieza: 'vuelta',
+      }),
+    }, dispositivo, nombre);
+  }
   await registrarSeguimientoAlerta({
-    rowKey: deviceRowKey(dispositivo),
+    rowKey,
     imei: dispositivo.imei,
     codigo: dispositivo.codigo,
     nombre,
-    texto: relato,
+    texto: relatos.join('\n'),
   }).catch((e) => console.warn('[wa-grupo] vuelta', e.message));
-  const grafica = await graficaHoras(equipo, 12, {
-    titulo: '12 h',
-    recuperacion: now.toISOString(),
-  }).catch(() => null);
-  anotarHistorialGrupo(cfg.jid, texto, 'vuelta');
-  encolarAviso(cfg.jid, texto, {
-    tipo: 'vuelta_grupo',
-    media: grafica?.media,
-    mentions: menciones.length ? menciones : undefined,
-    clave: claveDe({
-      jid: cfg.jid,
-      rowKey: deviceRowKey(dispositivo),
-      kind: 'vuelta',
-      marca: abiertos[0]?.since || now.toISOString(),
-      pieza: 'vuelta',
-    }),
-  }, dispositivo, nombre);
 }
 
 let turnoEval = Promise.resolve();
@@ -1338,9 +1408,23 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
       let since = condicion.since;
       let horas = condicion.horas;
       if (condicion.kind === 'fuera_linea') {
-        if (avisos.episodios[claveEp]) {
-          delete avisos.episodios[claveEp];
-          cambio = true;
+        const guardado = avisos.episodios[claveEp]?.kind === 'fuera_linea' ? avisos.episodios[claveEp].since : null;
+        const umbralLinea = umbralDeEquipo(cfg, 'fuera_linea', rowKey);
+        const previoRef = referenciaCobertura({ flota: condicion.since, guardado, ultimaLectura: null, now });
+        const ancla = await anclarCobertura(dispositivo, now, guardado, condicion.since, {
+          confirmar: Number(previoRef.horas) >= umbralLinea,
+        });
+        if (ancla.since) {
+          since = ancla.since;
+          horas = ancla.horas;
+          if (
+            !avisos.episodios[claveEp] ||
+            avisos.episodios[claveEp].kind !== 'fuera_linea' ||
+            avisos.episodios[claveEp].since !== since
+          ) {
+            avisos.episodios[claveEp] = { kind: 'fuera_linea', since };
+            cambio = true;
+          }
         }
       } else {
         const motor = episodes[rowKey];
@@ -1489,7 +1573,7 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
 
 function criterioDe(kind) {
   if (kind === 'fuera_linea') {
-    return 'Cobertura inestable: solo si lleva más de 2 horas en WAIT, OFFLINE o sin trama reciente. No se concluye que la temperatura esté normal. El aviso pide validar que el equipo puede estar apagado. Si el umbral del grupo es mayor, espera ese umbral.';
+    return 'Cobertura inestable: solo si lleva más de 2 horas en WAIT, OFFLINE o sin trama reciente. Antes de avisar se buscan las últimas 12 h y la hora cuenta desde la última lectura real. Si esa lectura es más nueva, el evento se guarda con esa referencia y no se envía hasta cumplir el umbral. El aviso pide validar que el equipo puede estar apagado.';
   }
   if (kind === 'apagado') return 'El equipo figura apagado. Avisa al cumplir el umbral de apagado.';
   if (kind === 'fuera_rango') {
@@ -1515,7 +1599,18 @@ export async function auditarAlertasGrupo(now = new Date()) {
       let horas = condicion?.horas ?? null;
       let since = condicion?.since || null;
       let graficaEnRango = false;
-      if (condicion && condicion.kind !== 'fuera_linea') {
+      if (condicion?.kind === 'fuera_linea') {
+        const guardado = avisos.episodios?.[rowKey]?.kind === 'fuera_linea' ? avisos.episodios[rowKey].since : null;
+        const umbralLinea = umbralDeEquipo(cfg, 'fuera_linea', rowKey);
+        const previoRef = referenciaCobertura({ flota: condicion.since, guardado, ultimaLectura: null, now });
+        const ancla = await anclarCobertura(dispositivo, now, guardado, condicion.since, {
+          confirmar: Number(previoRef.horas) >= umbralLinea,
+        });
+        if (ancla.since) {
+          since = ancla.since;
+          horas = ancla.horas;
+        }
+      } else if (condicion && condicion.kind !== 'fuera_linea') {
         const motor = episodes[rowKey];
         const previo = avisos.episodios?.[rowKey];
         const guardado =

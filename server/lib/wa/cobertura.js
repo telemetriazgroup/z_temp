@@ -2,6 +2,26 @@ import { horasSinComunicacion } from '../enlaceCaido.js';
 
 const HORAS_COBERTURA = 2;
 
+/**
+ * La hora de la flota puede quedar atrás de una lectura que solo aparece al armar la gráfica.
+ * El silencio empieza en la comunicación más reciente de las tres: flota, evento guardado y última lectura.
+ */
+export function referenciaCobertura({ flota, guardado, ultimaLectura, now = new Date() }) {
+  const ahora = now instanceof Date ? now.getTime() : new Date(now).getTime();
+  const marcas = [flota, guardado, ultimaLectura]
+    .map((v) => {
+      const t = new Date(v || 0).getTime();
+      return Number.isFinite(t) && t > 0 && t <= ahora + 60_000 ? t : null;
+    })
+    .filter((t) => t != null);
+  if (!marcas.length || !Number.isFinite(ahora)) return { since: null, horas: null };
+  const sinceMs = Math.max(...marcas);
+  return {
+    since: new Date(sinceMs).toISOString(),
+    horas: Math.max(0, (ahora - sinceMs) / 3600000),
+  };
+}
+
 /** Cobertura inestable solo si lleva más de 2 horas sin información nueva. */
 export function marcaCobertura(dispositivo, now = new Date()) {
   const base = dispositivo?._flota || dispositivo || {};
@@ -27,6 +47,13 @@ function fraseVuelta(kind) {
   if (kind === 'fuera_linea') return ['Ya volvió la cobertura.', 'cobertura inestable'];
   if (kind === 'apagado') return ['Ya encendió.', 'apagado'];
   return ['Ya volvió a rango.', 'fuera de rango'];
+}
+
+/** Rótulo azul de la gráfica de cierre. No es una alerta nueva. */
+export function leyendaVuelta(kind) {
+  if (kind === 'fuera_linea') return 'EQUIPO VOLVIO A COBERTURA';
+  if (kind === 'fuera_rango') return 'EQUIPO VOLVIO A RANGO';
+  return null;
 }
 
 /** Texto del aviso de cierre: qué pasó, cuánto duró y cómo está ahora. */
