@@ -5,6 +5,10 @@ import { query } from '../db.js';
 import { deviceRowKey, ultimaActualizacionMs } from '../telemetry.js';
 import { fetchHistorialRango, timestampRegistroHistorial } from '../historicalTelemetry.js';
 import { puntosRegularizacion } from '../regularizacion.js';
+import {
+  mezclarConAsimilacion,
+  puntosAsimilacion,
+} from '../asimilacion/index.js';
 
 const sqlPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../sql/006_lectura_reciente.sql');
 
@@ -206,6 +210,21 @@ async function anexarRegularizacion(rowKey, datos, desde, hasta) {
   }
 }
 
+async function anexarAsimilacion(rowKey, datos, desde, hasta) {
+  try {
+    const puntos = await puntosAsimilacion(rowKey, desde, hasta);
+    return mezclarConAsimilacion(datos, puntos);
+  } catch (e) {
+    console.warn('[lecturas] asimilacion', rowKey, e.message);
+    return datos;
+  }
+}
+
+async function anexarExtras(rowKey, datos, desde, hasta) {
+  const conReg = await anexarRegularizacion(rowKey, datos, desde, hasta);
+  return anexarAsimilacion(rowKey, conReg, desde, hasta);
+}
+
 function mezclar(datos, puntos) {
   const ocupados = new Set(
     (datos ?? []).map((d) => new Date(d.created_at ?? d.fecha).getTime())
@@ -244,7 +263,7 @@ export async function lecturasRecientes({ codigo, imei }) {
     }
     ultima = await ultimaDe(rowKey);
     if (!ultima) {
-      const solo = await anexarRegularizacion(rowKey, [], new Date(Date.now() - H12), new Date());
+      const solo = await anexarExtras(rowKey, [], new Date(Date.now() - H12), new Date());
       if (solo.length) {
         return respuesta(solo, {
           ultima: solo.at(-1).created_at,
@@ -270,7 +289,7 @@ export async function lecturasRecientes({ codigo, imei }) {
     }
   }
   const techo = new Date(Math.max(ultima.getTime(), Date.now()));
-  datos = await anexarRegularizacion(rowKey, datos, desde, techo);
+  datos = await anexarExtras(rowKey, datos, desde, techo);
   const ultimaPunto = datos.at(-1)?.created_at ?? ultima.toISOString();
   return respuesta(datos, {
     ultima: ultimaPunto,
@@ -292,7 +311,7 @@ export async function lecturasDesde({ codigo, imei, after }) {
      ORDER BY lectura_at ASC`,
     [rowKey, desde]
   );
-  const datos = await anexarRegularizacion(
+  const datos = await anexarExtras(
     rowKey,
     r.rows.map(puntoDesdeFila),
     desde,
@@ -330,7 +349,7 @@ export async function lecturasEnVivo({ codigo, imei, after }) {
       ? await leerEntre(rowKey, pantallaOk, new Date(hasta.getTime() + 60_000))
       : await leerPosteriores(rowKey, ultima);
   }
-  datos = await anexarRegularizacion(
+  datos = await anexarExtras(
     rowKey,
     datos,
     pantallaOk ?? ultima ?? piso,
@@ -404,6 +423,6 @@ export async function lecturasRango({ codigo, imei, desde, hasta }) {
   if (ini.getTime() < limite - 60_000 || fin.getTime() - ini.getTime() > H24) {
     return { fuente: 'externa', datos: [] };
   }
-  const datos = await anexarRegularizacion(rowKey, await leerEntre(rowKey, ini, fin), ini, fin);
+  const datos = await anexarExtras(rowKey, await leerEntre(rowKey, ini, fin), ini, fin);
   return respuesta(datos, { ultima: ultima?.toISOString() ?? null, fuente: 'local' });
 }

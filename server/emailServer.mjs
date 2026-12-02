@@ -124,7 +124,7 @@ const POLL_MS = Number(process.env.CORREO_POLL_MS ?? 2 * 60 * 1000);
 const EXTERNAL_API_KEY = process.env.CORREO_EXTERNAL_API_KEY?.trim() || '';
 const app = express();
 
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '32mb' }));
 app.use('/reefer/api/analisis', createAnalisisRouter());
 app.use('/reefer/api/v1', createApiExternaPublicRouter());
 app.use('/reefer/api/correo/api-externa', createApiExternaAdminRouter());

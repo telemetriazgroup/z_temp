@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchBuscarDatosOficiales } from '../api/datosOficiales';
 import { fetchRegularizacion } from '../api/regularizacion';
+import { fetchLecturasAsimilacion } from '../api/asimilacion';
 import {
   claveLectura,
   fetchLecturasEnVivo,
@@ -160,6 +161,9 @@ export function HistorialOficialDetalle({
     null
   );
   const [puntosManuales, setPuntosManuales] = useState<DatoOficialHistorial[]>([]);
+  const [puntosAsimilados, setPuntosAsimilados] = useState<DatoOficialHistorial[]>(
+    []
+  );
   useEffect(() => {
     if (!onMuestraReciente) return;
     const datos = respuesta?.data?.datos ?? [];
@@ -557,6 +561,36 @@ export function HistorialOficialDetalle({
   }, [codigo, imei, recargaLecturas]);
 
   useEffect(() => {
+    let cancelado = false;
+    const desde =
+      respuesta?.data?.fecha_inicial ||
+      new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+    const hasta = respuesta?.data?.fecha_final || new Date().toISOString();
+    void fetchLecturasAsimilacion(codigo, imei, desde, hasta)
+      .then((puntos) => {
+        if (cancelado) return;
+        setPuntosAsimilados(
+          (puntos ?? []).map((p) => ({
+            ...(p as DatoOficialHistorial),
+            asimilacion: true,
+          }))
+        );
+      })
+      .catch(() => {
+        if (!cancelado) setPuntosAsimilados([]);
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, [
+    codigo,
+    imei,
+    recargaLecturas,
+    respuesta?.data?.fecha_inicial,
+    respuesta?.data?.fecha_final,
+  ]);
+
+  useEffect(() => {
     if (focusRango == null) return;
     const fi = new Date(focusRango.desdeIso);
     const ff = new Date(focusRango.hastaIso);
@@ -638,20 +672,32 @@ export function HistorialOficialDetalle({
     const desde = Date.parse(respuesta?.data.fecha_inicial ?? '');
     const hasta = Date.parse(respuesta?.data.fecha_final ?? '');
     const ocupados = new Set(base.map((row) => claveLectura(row)));
-    const extra = puntosManuales.filter((row) => {
+    const enRango = (row: DatoOficialHistorial) => {
       const t = Date.parse(String(row.created_at ?? row.fecha ?? ''));
       if (Number.isNaN(t) || ocupados.has(claveLectura(row))) return false;
       if (!Number.isNaN(desde) && t < desde) return false;
       if (!Number.isNaN(hasta) && t > hasta) return false;
       return true;
-    });
+    };
+    // Oficial (base) gana; asimilado y regularización solo rellenan huecos.
+    const extraAsim = puntosAsimilados.filter(enRango);
+    for (const row of extraAsim) ocupados.add(claveLectura(row));
+    const extraReg = puntosManuales.filter(enRango);
+    const extra = [...extraAsim, ...extraReg];
     if (!extra.length) return base;
     return [...base, ...extra].sort(
       (a, b) =>
         Date.parse(String(a.created_at ?? a.fecha ?? '')) -
         Date.parse(String(b.created_at ?? b.fecha ?? ''))
     );
-  }, [datosBase, filtroVistaMs, puntosManuales, respuesta?.data.fecha_inicial, respuesta?.data.fecha_final]);
+  }, [
+    datosBase,
+    filtroVistaMs,
+    puntosManuales,
+    puntosAsimilados,
+    respuesta?.data.fecha_inicial,
+    respuesta?.data.fecha_final,
+  ]);
   const filasTabla = useMemo(
     () => ordenarTablaDesc(datosCompletos),
     [datosCompletos]
@@ -1243,7 +1289,10 @@ export function HistorialOficialDetalle({
                               key={claveFilaHistorial(row, idxGlobal)}
                               className={cn(
                                 nuevasClaves.has(claveLectura(row)) && 'bg-emerald-50',
-                                row.regularizacion === true && 'bg-amber-50 dark:bg-amber-950/30'
+                                row.regularizacion === true && 'bg-amber-50 dark:bg-amber-950/30',
+                                row.asimilacion === true &&
+                                  row.regularizacion !== true &&
+                                  'bg-sky-50 dark:bg-sky-950/30'
                               )}
                             >
                               <TableCell className="text-xs tabular-nums whitespace-nowrap sticky left-0 bg-card z-10">
@@ -1257,6 +1306,12 @@ export function HistorialOficialDetalle({
                                 {row.regularizacion === true && (
                                   <span className="ml-2 text-[10px] uppercase tracking-wide text-amber-700 dark:text-amber-300">
                                     Regularización
+                                  </span>
+                                )}
+                                {row.asimilacion === true &&
+                                  row.regularizacion !== true && (
+                                  <span className="ml-2 text-[10px] uppercase tracking-wide text-sky-700 dark:text-sky-300">
+                                    Asimilado
                                   </span>
                                 )}
                               </TableCell>

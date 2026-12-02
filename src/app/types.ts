@@ -361,6 +361,13 @@ export interface DatoOficialHistorial {
   fecha?: string | null;
   /** Indicador en_rango si la API lo incluye en historial. */
   en_rango?: boolean | null;
+  /** Punto cargado por asimilación de datalogger (superadmin). */
+  asimilacion?: boolean;
+  asimilacion_id?: string;
+  asimilacion_lote_id?: string;
+  /** Punto de regularización manual. */
+  regularizacion?: boolean;
+  regularizacion_id?: string;
   [key: string]: unknown;
 }
 

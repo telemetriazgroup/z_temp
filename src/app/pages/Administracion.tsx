@@ -64,8 +64,10 @@ import {
   Container,
   Link2,
   Save,
+  Database,
 } from 'lucide-react';
 import { useT } from '../i18n';
+import { AsimilacionDataloggerPanel } from '../components/AsimilacionDataloggerPanel';
 
 const SIN_ASIGNAR = 'SIN ASIGNAR';
 
@@ -504,6 +506,12 @@ export default function Administracion() {
             <FolderTree className="h-3.5 w-3.5" />
             {t('administracion.tabGroups')}
           </TabsTrigger>
+          {isSuper && (
+            <TabsTrigger value="asimilacion" className="gap-1.5">
+              <Database className="h-3.5 w-3.5" />
+              Asimilación
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="asignaciones" className="mt-4">
@@ -919,6 +927,12 @@ export default function Administracion() {
             </Card>
           </div>
         </TabsContent>
+
+        {isSuper && (
+          <TabsContent value="asimilacion" className="mt-4">
+            <AsimilacionDataloggerPanel dispositivos={dispositivos} />
+          </TabsContent>
+        )}
 
         <TabsContent value="grupos" className="mt-4 space-y-4">
           <Card>

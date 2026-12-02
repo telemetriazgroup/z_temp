@@ -40,6 +40,19 @@ import {
   listarRegularizacion,
   validarMomentoRegularizacion,
 } from '../regularizacion.js';
+import {
+  CAMPOS_ASIMILACION,
+  FORMATOS_FECHA,
+  borrarLote,
+  commitAsimilacion,
+  construirPlantillaBuffer,
+  decodeUploadBase64,
+  listarLotes,
+  normalizarCamposSeleccion,
+  parsearYValidarAsimilacion,
+  puntosAsimilacion,
+  timestampsOcupadosAsimilacion,
+} from '../asimilacion/index.js';
 
 function resolveAccessUser(req) {
   const username = String(req.headers['x-ztrack-user'] ?? '').trim();
@@ -528,6 +541,257 @@ export function createDashboardRouter() {
         action: 'device.regularizacion.quitar',
         module: 'listado',
         summary: `Quitó la regularización de ${borrado.codigo} ${borrado.imei}`,
+        detail: { id: borrado.id, imei: borrado.imei, codigo: borrado.codigo },
+      });
+      res.json({ ok: true });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message });
+    }
+  });
+
+  function superadminAsimilacion(req, res) {
+    const user = resolveAccessUser(req);
+    if (!user || !isSuperAdminUser(user)) {
+      res.status(403).json({ ok: false, error: 'Solo el superadmin asimila datalogger' });
+      return null;
+    }
+    return user;
+  }
+
+  router.get('/asimilacion/meta', (_req, res) => {
+    res.json({
+      ok: true,
+      data: {
+        campos: CAMPOS_ASIMILACION,
+        formatosFecha: FORMATOS_FECHA,
+        zona: 'GMT-5',
+        maxFilas: 100000,
+      },
+    });
+  });
+
+  router.post('/asimilacion/plantilla', async (req, res) => {
+    const actor = superadminAsimilacion(req, res);
+    if (!actor) return;
+    try {
+      const campos = normalizarCamposSeleccion(req.body?.campos);
+      const formatoFecha = String(req.body?.formatoFecha || 'YYYY-MM-DD HH:mm:ss');
+      const buf = construirPlantillaBuffer(campos, formatoFecha);
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="plantilla_asimilacion_datalogger.xlsx"'
+      );
+      res.send(buf);
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
+  });
+
+  router.get('/asimilacion/lotes', async (req, res) => {
+    const actor = superadminAsimilacion(req, res);
+    if (!actor) return;
+    await conEquipo(req, res, req.query, async (params) => {
+      const lotes = await listarLotes(`${params.codigo}-${params.imei}`);
+      return { lotes };
+    });
+  });
+
+  router.get('/asimilacion/lecturas', async (req, res) => {
+    await conEquipo(req, res, req.query, async (params) => {
+      const desde = req.query.desde ? new Date(String(req.query.desde)) : new Date(0);
+      const hasta = req.query.hasta ? new Date(String(req.query.hasta)) : new Date();
+      if (Number.isNaN(desde.getTime()) || Number.isNaN(hasta.getTime())) {
+        const err = new Error('Rango de fechas inválido');
+        err.status = 400;
+        throw err;
+      }
+      const puntos = await puntosAsimilacion(
+        `${params.codigo}-${params.imei}`,
+        desde,
+        hasta
+      );
+      return { puntos };
+    });
+  });
+
+  router.post('/asimilacion/preview', async (req, res) => {
+    const actor = superadminAsimilacion(req, res);
+    if (!actor) return;
+    try {
+      const codigo = String(req.body?.codigo ?? '').trim();
+      const imei = String(req.body?.imei ?? '').trim();
+      if (!codigo || !imei) {
+        return res.status(400).json({ ok: false, error: 'Falta codigo o imei' });
+      }
+      const campos = normalizarCamposSeleccion(req.body?.campos);
+      const formatoFecha = String(req.body?.formatoFecha || 'YYYY-MM-DD HH:mm:ss');
+      const buffer = decodeUploadBase64(req.body?.fileBase64);
+      const rowKey = `${codigo}-${imei}`;
+
+      // Ocupados = asimilaciones previas (API gana al mostrar; aquí evitamos duplicar DB)
+      let ocupadosMs = new Set();
+      try {
+        const parsedTmp = parsearYValidarAsimilacion({
+          buffer,
+          campos,
+          formatoFecha,
+          ocupadosMs: new Set(),
+        });
+        if (parsedTmp.rango_desde && parsedTmp.rango_hasta) {
+          ocupadosMs = await timestampsOcupadosAsimilacion(
+            rowKey,
+            parsedTmp.rango_desde,
+            parsedTmp.rango_hasta
+          );
+        }
+      } catch {
+        ocupadosMs = new Set();
+      }
+
+      const result = parsearYValidarAsimilacion({
+        buffer,
+        campos,
+        formatoFecha,
+        ocupadosMs,
+      });
+      appendAuditEvent({
+        actorUsername: actor.username,
+        actorId: actor.id,
+        action: 'device.asimilacion.preview',
+        module: 'administracion',
+        summary: `Preview asimilación ${codigo} ${imei}: ${result.filasOk} ok`,
+        detail: {
+          imei,
+          codigo,
+          filasOk: result.filasOk,
+          rango_desde: result.rango_desde,
+          rango_hasta: result.rango_hasta,
+        },
+      });
+      res.json({
+        ok: true,
+        data: {
+          campos: result.campos,
+          formatoFecha: result.formatoFecha,
+          filasLeidas: result.filasLeidas,
+          filasOk: result.filasOk,
+          filasError: result.filasError,
+          filasOmitidas: result.filasOmitidas,
+          rango_desde: result.rango_desde,
+          rango_hasta: result.rango_hasta,
+          erroresMuestra: result.erroresMuestra,
+          // No devolver todos los puntos en preview (peso); commit re-parsea
+        },
+      });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
+  });
+
+  router.post('/asimilacion/commit', async (req, res) => {
+    const actor = superadminAsimilacion(req, res);
+    if (!actor) return;
+    try {
+      const codigo = String(req.body?.codigo ?? '').trim();
+      const imei = String(req.body?.imei ?? '').trim();
+      if (!codigo || !imei) {
+        return res.status(400).json({ ok: false, error: 'Falta codigo o imei' });
+      }
+      const flota = await loadCurrentDispositivos();
+      const dispositivo = flota.find(
+        (d) =>
+          String(d.imei) === imei &&
+          String(d.codigo ?? '').toUpperCase() === codigo.toUpperCase()
+      );
+      if (!dispositivo) {
+        return res.status(404).json({ ok: false, error: 'Equipo no encontrado en flota' });
+      }
+      const campos = normalizarCamposSeleccion(req.body?.campos);
+      const formatoFecha = String(req.body?.formatoFecha || 'YYYY-MM-DD HH:mm:ss');
+      const buffer = decodeUploadBase64(req.body?.fileBase64);
+      const rowKey = `${dispositivo.codigo}-${dispositivo.imei}`;
+
+      let ocupadosMs = new Set();
+      const firstPass = parsearYValidarAsimilacion({
+        buffer,
+        campos,
+        formatoFecha,
+        ocupadosMs: new Set(),
+      });
+      if (firstPass.rango_desde && firstPass.rango_hasta) {
+        ocupadosMs = await timestampsOcupadosAsimilacion(
+          rowKey,
+          firstPass.rango_desde,
+          firstPass.rango_hasta
+        );
+      }
+      const result = parsearYValidarAsimilacion({
+        buffer,
+        campos,
+        formatoFecha,
+        ocupadosMs,
+      });
+      if (!result.puntos.length) {
+        return res.status(400).json({
+          ok: false,
+          error: 'No hay filas válidas para asimilar',
+          data: {
+            filasOk: 0,
+            filasOmitidas: result.filasOmitidas,
+            filasError: result.filasError,
+            erroresMuestra: result.erroresMuestra,
+          },
+        });
+      }
+      const lote = await commitAsimilacion({
+        codigo: dispositivo.codigo,
+        imei: dispositivo.imei,
+        actor: actor.username,
+        campos: result.campos,
+        formatoFecha,
+        puntos: result.puntos,
+        filasError: result.filasError,
+        filasOmitidas: result.filasOmitidas,
+        nota: req.body?.nota ? String(req.body.nota).slice(0, 500) : null,
+      });
+      appendAuditEvent({
+        actorUsername: actor.username,
+        actorId: actor.id,
+        action: 'device.asimilacion.commit',
+        module: 'administracion',
+        summary: `Asimiló ${lote.filas_ok} puntos en ${dispositivo.codigo} ${dispositivo.imei}`,
+        detail: {
+          loteId: lote.id,
+          imei: dispositivo.imei,
+          codigo: dispositivo.codigo,
+          rango_desde: lote.rango_desde,
+          rango_hasta: lote.rango_hasta,
+        },
+      });
+      res.json({ ok: true, data: lote });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
+  });
+
+  router.delete('/asimilacion/lotes/:id', async (req, res) => {
+    const actor = superadminAsimilacion(req, res);
+    if (!actor) return;
+    try {
+      const borrado = await borrarLote(String(req.params.id || ''));
+      if (!borrado) {
+        return res.status(404).json({ ok: false, error: 'Lote no encontrado' });
+      }
+      appendAuditEvent({
+        actorUsername: actor.username,
+        actorId: actor.id,
+        action: 'device.asimilacion.borrar',
+        module: 'administracion',
+        summary: `Borró lote asimilación ${borrado.codigo} ${borrado.imei}`,
         detail: { id: borrado.id, imei: borrado.imei, codigo: borrado.codigo },
       });
       res.json({ ok: true });

@@ -48,6 +48,7 @@ import {
   tableColumnHeader,
   type HistorialVistaPrefs,
 } from '../modules/historialVista';
+import { fetchLecturasAsimilacion } from '../api/asimilacion';
 
 const VENTANA_HORAS = 3;
 
@@ -133,11 +134,41 @@ export function Historial3hModal({ open, onOpenChange, target }: Props) {
         target.imei,
         { fechaInicial, fechaFinal }
       );
-      const filtrados = filtrarDatosUltimasHoras(
+      let filtrados = filtrarDatosUltimasHoras(
         res.data.datos,
         VENTANA_HORAS,
         fechaFinal
       );
+      try {
+        const asim = await fetchLecturasAsimilacion(
+          String(target.codigo),
+          target.imei,
+          fechaInicial.toISOString(),
+          fechaFinal.toISOString()
+        );
+        if (asim.length) {
+          const ocupados = new Set(
+            filtrados.map((r) =>
+              Math.floor(
+                Date.parse(String(r.created_at ?? r.fecha ?? '')) / 1000
+              )
+            )
+          );
+          const extra = asim.filter((p) => {
+            const t = Math.floor(Date.parse(String(p.created_at)) / 1000);
+            return Number.isFinite(t) && !ocupados.has(t);
+          }) as DatoOficialHistorial[];
+          if (extra.length) {
+            filtrados = [...filtrados, ...extra].sort(
+              (a, b) =>
+                Date.parse(String(a.created_at ?? a.fecha ?? '')) -
+                Date.parse(String(b.created_at ?? b.fecha ?? ''))
+            );
+          }
+        }
+      } catch {
+        /* sin asimilación */
+      }
       if (filtrados.length > 0) {
         setDatos(filtrados);
         setCargadoAt(fechaFinal);

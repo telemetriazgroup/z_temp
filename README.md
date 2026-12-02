@@ -193,6 +193,18 @@ Flujo: en detalle del equipo, si el origen es TUNEL, TERMOKING o STARCOOL → se
 
 No hay un endpoint aparte para la gráfica: tabla y gráfica comparten una sola consulta al historial oficial; cambiar el rango de fechas y buscar actualiza ambas.
 
+#### 4. Asimilación de datalogger (solo superadmin)
+
+Para equipos en operación **sin telemetría en línea**, el superadmin puede importar la masa del datalogger:
+
+| Paso | Dónde |
+|------|--------|
+| UI | **Administración → pestaña Asimilación** ([`AsimilacionDataloggerPanel.tsx`](src/app/components/AsimilacionDataloggerPanel.tsx)) |
+| Plantilla / preview / commit | `POST /reefer/api/correo/dashboard/asimilacion/{plantilla,preview,commit}` |
+| Persistencia | Postgres `asimilacion_lote` + `asimilacion_lectura` ([`server/sql/008_asimilacion.sql`](server/sql/008_asimilacion.sql)) |
+| Visualización | Merge en historial gráfica/tabla; filas marcadas **Asimilado**. Si solapa con API oficial, **gana la API**. |
+| Alertas | **No** alimentan correo ni WhatsApp (igual que regularización). |
+
 #### Nota sobre «Monitoreo»
 
 La pantalla **Monitoreo** del menú (usuarios no IFF) usa datos **mock** locales ([`src/app/mockData.ts`](src/app/mockData.ts)), no las APIs anteriores. El historial **real** con tabla y gráfica está en **Listado → clic en equipo → Historial oficial**.

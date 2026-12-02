@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { temperaturaCajaValida } from '../lecturasValidas.js';
-import { rowEnRangoTemperaturaParaAlerta } from '../historicalTelemetry.js';
+import {
+  effectiveEnRangoAlertaFromDispositivo,
+  enRangoTemperaturaAlertaFromDispositivo,
+  rowEnRangoTemperaturaParaAlerta,
+} from '../historicalTelemetry.js';
 import { textoRecuperacionGrupo } from './cobertura.js';
 
 assert.equal(temperaturaCajaValida(693.9), null);
@@ -23,6 +27,37 @@ assert.equal(
     null
   ),
   false
+);
+
+// Caso ZGRU5192027: set -20, retorno 10.7, rango correo 8 bajo / 10 sobre → borde -10.
+// NO está en rango; el cierre de WhatsApp no debe tratarlo como recuperación.
+const casoChincha = {
+  codigo: 'TERMOKING',
+  en_defrost: true,
+  ultimo_dato: {
+    return_air: 10.7,
+    temp_supply_1: 6.6,
+    set_point: -20,
+    power_state: 1,
+    codigo: 'TERMOKING',
+  },
+};
+const rangoCustom = { useRangoPersonalizado: true, margenInferior: 8, margenSuperior: 10 };
+assert.equal(
+  enRangoTemperaturaAlertaFromDispositivo(casoChincha, rangoCustom),
+  false
+);
+assert.equal(
+  rowEnRangoTemperaturaParaAlerta(
+    { return_air: 10.7, set_point: -20, power_state: 1, codigo: 'TERMOKING' },
+    rangoCustom
+  ),
+  false
+);
+// Trampa histórica: effective + defrost devolvía true y disparaba «Ya volvió a rango».
+assert.equal(
+  effectiveEnRangoAlertaFromDispositivo(casoChincha, rangoCustom),
+  true
 );
 
 const rango = textoRecuperacionGrupo({

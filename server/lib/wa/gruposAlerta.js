@@ -9,7 +9,7 @@ import { readJson, writeJson } from '../store.js';
 import { deviceRowKey } from '../telemetry.js';
 import { isEquipoApagado } from '../powerState.js';
 import {
-  effectiveEnRangoAlertaFromDispositivo,
+  enRangoTemperaturaAlertaFromDispositivo,
   fetchHistorialUltimasHoras,
   sinceFueraCorregido,
 } from '../historicalTelemetry.js';
@@ -541,12 +541,57 @@ function condicionDe(dispositivo, now) {
     return { kind: 'apagado', horas: null, since: null };
   }
   const rowKey = deviceRowKey(dispositivo);
-  const enRango = effectiveEnRangoAlertaFromDispositivo(
+  // Solo banda real de return_air vs set (igual que correo «volvió a rango»).
+  // No usar effectiveEnRangoAlerta: defrost devolvía true y cerraba el aviso
+  // con retorno aún lejos del set (p. ej. set -20 / retorno +10.7).
+  const enRango = enRangoTemperaturaAlertaFromDispositivo(
     dispositivo,
     resolveRangoOptsForDevice(rowKey)
   );
   if (enRango === false) return { kind: 'fuera_rango', horas: null, since: null };
   return null;
+}
+
+/**
+ * Quién puede recibir «Ya volvió…».
+ * Fuera de rango solo si return_air está otra vez en banda (true).
+ * null (sin dato / apagado ambiguo) o false no cierran el incidente.
+ */
+function abiertosListosParaVuelta(abiertos, dispositivo) {
+  const rowKey = deviceRowKey(dispositivo);
+  const enTemp = enRangoTemperaturaAlertaFromDispositivo(
+    dispositivo,
+    resolveRangoOptsForDevice(rowKey)
+  );
+  return (abiertos || []).filter((envio) => {
+    if (envio.kind === 'fuera_rango') return enTemp === true;
+    return true;
+  });
+}
+
+function cerrarEnviosDeGrupoSelectivo(avisos, jid, rowKey, now, kindsPermitidos) {
+  if (!avisos.enviados) return false;
+  const permitidos = new Set((kindsPermitidos || []).map(String));
+  const prefijo = `${jid}|${rowKey}|`;
+  let cambio = false;
+  for (const clave of Object.keys(avisos.enviados)) {
+    if (!clave.startsWith(prefijo)) continue;
+    const kind = clave.slice(prefijo.length);
+    if (permitidos.size && !permitidos.has(kind)) continue;
+    const previo = avisos.enviados[clave];
+    if (typeof previo === 'string') {
+      avisos.enviados[clave] = { at: now.toISOString(), abierto: false };
+      cambio = true;
+      continue;
+    }
+    if (previo && previo.abierto !== false) {
+      previo.abierto = false;
+      previo.cerrado = now.toISOString();
+      if (!previo.at) previo.at = now.toISOString();
+      cambio = true;
+    }
+  }
+  return cambio;
 }
 
 /** La misma serie de 12 h que se grafica. Si no hay API, las lecturas guardadas. */
@@ -1371,31 +1416,56 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
       const condicion = condicionDe(dispositivo, now);
       if (!condicion) {
         const abiertos = enviosAbiertosDe(avisos, cfg.jid, rowKey);
-        if (abiertos.length && enVentanaDeGrupo(cfg, now)) {
-          await publicarVuelta({ cfg, dispositivo, indice, now, avisos, abiertos }).catch((e) =>
-            console.warn('[wa-grupo] vuelta', e.message)
-          );
+        const recuperables = abiertosListosParaVuelta(abiertos, dispositivo);
+        const pendienteFuera = abiertos.some(
+          (e) => e.kind === 'fuera_rango' && !recuperables.some((r) => r.clave === e.clave)
+        );
+        // Si aún hay fuera_rango abierto y el retorno no está en banda, no cerrar
+        // (p. ej. defrost o dato ambiguo con set -20 / retorno +10).
+        if (pendienteFuera) continue;
+        if (recuperables.length && enVentanaDeGrupo(cfg, now)) {
+          await publicarVuelta({
+            cfg,
+            dispositivo,
+            indice,
+            now,
+            avisos,
+            abiertos: recuperables,
+          }).catch((e) => console.warn('[wa-grupo] vuelta', e.message));
           cambio = true;
         }
-        if (!abiertos.length || enVentanaDeGrupo(cfg, now)) {
-          if (cerrarEnviosDeGrupo(avisos, cfg.jid, rowKey, now) || quitarDeCola(avisos, rowKey)) cambio = true;
+        if (!recuperables.length || enVentanaDeGrupo(cfg, now)) {
+          const kinds = recuperables.map((e) => e.kind);
+          if (
+            (kinds.length
+              ? cerrarEnviosDeGrupoSelectivo(avisos, cfg.jid, rowKey, now, kinds)
+              : false) ||
+            quitarDeCola(avisos, rowKey)
+          ) {
+            cambio = true;
+          }
         }
         if (avisos.episodios[claveEp] || avisos.graves?.[rowKey] || avisos.abiertos?.[rowKey]) {
-          const kindPrevio = avisos.abiertos?.[rowKey] || avisos.episodios[claveEp]?.kind || abiertos[0]?.kind;
-          if (!abiertos.length || enVentanaDeGrupo(cfg, now)) {
+          const kindPrevio =
+            avisos.abiertos?.[rowKey] ||
+            avisos.episodios[claveEp]?.kind ||
+            recuperables[0]?.kind;
+          if (!recuperables.length || enVentanaDeGrupo(cfg, now)) {
             delete avisos.episodios[claveEp];
             if (avisos.graves) delete avisos.graves[rowKey];
             if (avisos.abiertos) delete avisos.abiertos[rowKey];
             cambio = true;
-            const horas = abiertos[0] ? horasEntre(abiertos[0].since, now) : null;
-            const detalle = abiertos.length
+            const horas = recuperables[0] ? horasEntre(recuperables[0].since, now) : null;
+            const detalle = recuperables.length
               ? textoRecuperacionGrupo({
                   kind: kindPrevio,
                   horas,
-                  desde: abiertos[0].since ? fechaCorta(abiertos[0].since) : '',
+                  desde: recuperables[0].since
+                    ? fechaCorta(recuperables[0].since)
+                    : '',
                   hasta: fechaCorta(now.toISOString()),
                   ahora: estadoActualDe(dispositivo),
-                  agradecio: abiertos.some((envio) => envio.huboRespuesta),
+                  agradecio: recuperables.some((envio) => envio.huboRespuesta),
                 })
               : motivoCierre(kindPrevio);
             void cerrarSeguimientoAutomatico(rowKey, detalle).catch((e) =>
