@@ -496,7 +496,7 @@ export function armarTablaAlerta(filas, codigo, nombre) {
 
 /**
  * Foto de 20 datos, uno cada 10 minutos, de las lecturas guardadas.
- * Solo se envía si el equipo está fuera de rango o apagado.
+ * En alertas de grupo solo se envía si está fuera de rango (no en apagado).
  */
 export async function imagenDatosRelevantes(e) {
   const { filas } = await filasHistorial(e, 12);

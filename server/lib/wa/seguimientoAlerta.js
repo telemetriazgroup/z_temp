@@ -26,12 +26,34 @@ export function minutosEscucha(fase) {
   return fase === 'urgente' ? 10 : 3;
 }
 
-export function textoFase(fase) {
-  if (fase === 'continuacion') return 'La observación continúa.';
-  if (fase === 'urgente') return 'La situación es urgente. Solicitamos el estatus de la atención.';
+export function textoFase(fase, { n = 0, kind = null } = {}) {
+  const i = Math.abs(Number(n) || 0);
+  if (fase === 'continuacion') {
+    const frases = [
+      'La observación continúa.',
+      'Seguimos de cerca este caso.',
+      'Aún no hay recuperación; mantenemos el seguimiento.',
+    ];
+    return frases[i % frases.length];
+  }
+  if (fase === 'urgente') {
+    if (kind === 'apagado') {
+      const frases = [
+        'La situación es *urgente*: el equipo sigue *APAGADO*. Pedimos estatus con el cliente.',
+        'Urgente por *APAGADO* prolongado. ¿Ya hay respuesta de la tienda?',
+        'Gravedad alta por tiempo *APAGADO*. Necesitamos el estatus de la atención.',
+      ];
+      return frases[i % frases.length];
+    }
+    const frases = [
+      'La situación es *urgente*. Pedimos el estatus de la atención con el cliente.',
+      'Caso *urgente* por tiempo *fuera de rango*. ¿Confirman contacto con la tienda?',
+      'Gravedad alta: urge saber si ya están atendiendo este equipo.',
+    ];
+    return frases[i % frases.length];
+  }
   return '';
 }
-
 export function motivoCierre(kind) {
   if (kind === 'apagado') return 'El equipo volvió a encenderse.';
   if (kind === 'fuera_linea' || kind === 'offline') return 'El equipo volvió a comunicar.';

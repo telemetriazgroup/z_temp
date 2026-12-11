@@ -259,6 +259,70 @@ export function fraseMovimiento(distanciaAntes, distanciaAhora) {
   return 'Sigue a la misma distancia del rango.';
 }
 
+/** Cierre de seguimiento: rotar frases para no repetir el mismo pedido. */
+export function preguntaAtencion({
+  kind = 'fuera_rango',
+  critico = false,
+  n = 0,
+  horas = null,
+} = {}) {
+  const i = Math.abs(Number(n) || 0);
+  const h = Number(horas);
+  const horasTxt = Number.isFinite(h) && h >= 1 ? `${Math.round(h * 10) / 10} h` : null;
+  if (critico) {
+    const criticos = [
+      'La desviación empeoró: necesitamos estatus del cliente ya.',
+      'Caso crítico. ¿Quién está a cargo de la atención en este momento?',
+      'Gravedad alta: ¿hay respuesta de tienda o van a escalar?',
+      'Urge intervención. Confirmen por favor el estatus de la atención.',
+    ];
+    return criticos[i % criticos.length];
+  }
+  if (kind === 'apagado') {
+    const apagados = [
+      '¿Confirmaron con el cliente si el equipo quedó *APAGADO* a propósito?',
+      'Sigue sin encender. ¿La tienda ya dio motivo o estatus del apagado?',
+      horasTxt
+        ? `Lleva cerca de ${horasTxt} *APAGADO*. ¿Hay avance con operaciones del cliente?`
+        : 'El equipo sigue *APAGADO*. ¿Hay avance con operaciones del cliente?',
+      'Sin energía aún. ¿Alguien del grupo ya contactó a la tienda?',
+      'Conviene cerrar el pendiente: ¿van a encenderlo o quedó fuera de servicio?',
+    ];
+    return apagados[i % apagados.length];
+  }
+  const fuera = [
+    '¿Pudieron contactar a la tienda? Necesitamos el estatus de la atención.',
+    'Seguimos sin novedad del cliente. ¿Alguien ya llamó o está en camino?',
+    horasTxt
+      ? `Ya van ${horasTxt} *fuera de rango*. ¿Qué respuesta dieron en tienda?`
+      : 'El tiempo *fuera de rango* sigue sumando. ¿Qué respuesta dieron en tienda?',
+    'Conviene priorizar este caso: ¿hay compromiso de atención?',
+    'Aún no vemos recuperación. ¿Confirman si el cliente ya está atendiendo el equipo?',
+    'Pedimos una actualización breve: ¿llamaron, agendaron visita o siguen sin respuesta?',
+  ];
+  return fuera[i % fuera.length];
+}
+
+function fraseContinua(kind, n) {
+  const i = Math.abs(Number(n) || 0);
+  if (kind === 'apagado') {
+    const frases = [
+      'El equipo sigue *APAGADO*.',
+      'Persiste el *APAGADO*.',
+      'Todavía no enciende.',
+      'Sin cambio: sigue *APAGADO*.',
+    ];
+    return frases[i % frases.length];
+  }
+  const frases = [
+    'El evento continúa.',
+    'Todavía está *fuera de rango*.',
+    'Persiste la condición *fuera de rango*.',
+    'Sin recuperación por ahora.',
+  ];
+  return frases[i % frases.length];
+}
+
 export function textoContinuacion({
   retorno = null,
   suministro = null,
@@ -266,21 +330,26 @@ export function textoContinuacion({
   retornoAntes = null,
   distanciaAntes = null,
   distanciaAhora = null,
+  kind = 'fuera_rango',
+  n = 0,
+  horas = null,
 } = {}) {
-  const fmt = (n) => (Number.isFinite(Number(n)) ? `${Number(n).toFixed(1)} °C` : 'sin dato');
+  const fmt = (nVal) => (Number.isFinite(Number(nVal)) ? `${Number(nVal).toFixed(1)} °C` : 'sin dato');
   const lineas = [];
   if (critico) {
-    lineas.push('La situación es crítica.');
+    lineas.push('La situación es *crítica*.');
     if (Number.isFinite(Number(retornoAntes)) && Number.isFinite(Number(retorno))) {
       lineas.push(`El retorno pasó de ${fmt(retornoAntes)} a ${fmt(retorno)}.`);
     }
   } else {
-    lineas.push('El evento continúa.');
+    lineas.push(fraseContinua(kind, n));
   }
-  lineas.push(`Retorno ${fmt(retorno)} · suministro ${fmt(suministro)}.`);
-  const movimiento = fraseMovimiento(distanciaAntes, distanciaAhora);
-  if (movimiento) lineas.push(movimiento);
-  lineas.push('¿Ya llamaron al cliente? ¿Cuál es el estatus de la atención?');
+  if (kind !== 'apagado') {
+    lineas.push(`Retorno ${fmt(retorno)} · suministro ${fmt(suministro)}.`);
+    const movimiento = fraseMovimiento(distanciaAntes, distanciaAhora);
+    if (movimiento) lineas.push(movimiento);
+  }
+  lineas.push(preguntaAtencion({ kind, critico, n, horas }));
   return lineas.join('\n');
 }
 

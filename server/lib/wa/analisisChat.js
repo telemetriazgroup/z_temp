@@ -301,7 +301,7 @@ export function narrarEstadoGrupo(estado, now = new Date()) {
   }
   const novedades = [];
   if (estado?.fueraDesde) {
-    novedades.push(`el retorno está fuera de rango desde ${horaConversada(estado.fueraDesde, now)}`);
+    novedades.push(`el retorno está *fuera de rango* desde ${horaConversada(estado.fueraDesde, now)}`);
   }
   if (estado?.evaporador?.since) {
     const defrost = Number(estado.evaporador.horas) >= HORAS_EVAPORADOR ? '; conviene hacer defrost' : '';
@@ -316,8 +316,8 @@ export function narrarEstadoGrupo(estado, now = new Date()) {
   const encendido =
     estado?.energia === 0
       ? estado.apagadoDesde
-        ? `Está apagado desde ${horaConversada(estado.apagadoDesde, now)}.`
-        : 'Está apagado.'
+        ? `Está *APAGADO* desde ${horaConversada(estado.apagadoDesde, now)}.`
+        : 'Está *APAGADO*.'
       : estado?.energia === 1
         ? 'Está encendido.'
         : 'No pude confirmar si está encendido.';
@@ -335,6 +335,7 @@ function quitarEstadoEncendido(texto) {
     .replace(/Está encendido\.\s*/g, '')
     .replace(/No pude confirmar si está encendido\.\s*/g, '')
     .replace(/En estas 12 horas todo está normal\.?\s*/g, '')
+    .replace(/Está apagado\.\s*/gi, '')
     .trim();
 }
 
@@ -348,7 +349,7 @@ function textoSinCobertura(since, narrado, now) {
 function textoApagado4G(since, narrado, now) {
   const cuando = since ? ` desde ${horaConversada(since, now)}` : '';
   const obs = quitarEstadoEncendido(narrado?.texto);
-  const base = `El equipo está APAGADO${cuando}. En equipos 4G la falta de datos indica apagado, no pérdida de cobertura. Gráfica de 12 horas.`;
+  const base = `El equipo está *APAGADO*${cuando}. Gráfica de 12 horas.`;
   return obs ? `${base}\nObservaciones: ${obs}` : base;
 }
 

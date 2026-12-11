@@ -23,21 +23,64 @@ Conclusión de base: el bot es un **simulador de WhatsApp Web**, no un cliente m
 
 ## 2. Validación de capacidades: ¿puede “llamar 30 segundos”?
 
-### 2.1 Llamada de voz saliente (lo que pediste)
+### 2.1 Llamada de voz saliente por API del bot (`whatsapp-web.js`)
 
-**No es viable con el stack actual.**
+**No es viable con el stack de librería actual.**
 
 Razones técnicas:
 
-1. **WhatsApp Web no inicia llamadas 1:1** como la app del teléfono. La comunidad de `whatsapp-web.js` lo confirma de forma reiterada (issues cerradas: no hay `makeCall` usable; “si no existe en WA Web, no existe en la lib”).
-2. La API pública de la lib respecto a llamadas se limita a:
+1. La API pública de `whatsapp-web.js` respecto a llamadas se limita a:
    - evento `call` / `incoming_call` (alguien te llama);
    - `call.reject()` (colgar/rechazar);
-   - `client.createCallLink(startTime, 'voice'|'video')` → genera un **enlace** tipo `https://call.whatsapp.com/...` (evento/enlace de llamada), **no** marca al contacto ni reproduce audio.
-3. No hay API estable para: marcar → esperar contestación → inyectar TTS 30 s → colgar.
-4. Incluso en forks experimentales, unir audio en tiempo real exige WebRTC + micrófono virtual en el contenedor; sigue dependiendo de que el **cliente Web** soporte unirse a la llamada (hoy no de forma confiable para este caso).
+   - `client.createCallLink(startTime, 'voice'|'video')` → genera un **enlace** tipo `https://call.whatsapp.com/...`, **no** marca al contacto ni reproduce audio.
+2. No hay `makeCall` estable documentado para: marcar → detectar contestación → TTS 30 s → colgar.
+3. Nota de contexto (2026): Meta anunció **Web Calling** en WhatsApp Web (llamadas 1:1 y grupales desde el navegador, rollout gradual). Eso cambia el panorama de la **UI** de `web.whatsapp.com`, pero **no** significa que nuestro bot en Puppeteer ya pueda llamar por API. Hasta que la lib exponga llamadas salientes fiables, el camino de código del servidor sigue sin esa capacidad.
 
-**Riesgos si se fuerza por hack no documentado:** ban de sesión, rotura en cada update de WhatsApp Web, inestabilidad del contenedor Docker, sin soporte upstream.
+**Riesgos si se fuerza por hack no documentado en el contenedor del bot:** ban de sesión, rotura en cada update de WhatsApp Web, inestabilidad Docker, sin soporte upstream.
+
+### 2.1-bis Idea: WhatsApp Web abierto en la interfaz de Grok + el agente hace la llamada
+
+**Idea propuesta:** dejar `web.whatsapp.com` abierto/activo en el navegador de la interfaz de Grok (Cursor), y que un programa “despierte” a Grok para que entre a ese WhatsApp Web, marque a un número, espere hasta ~30 s **o** hasta que conteste, y **cuando vea que contestó, corte** (patrón de “llamada perdida” / llamar la atención, no conversar).
+
+#### Qué sí hay a favor
+
+| Factor | Detalle |
+|--------|---------|
+| Web Calling en navegador | Desde el anuncio de Meta (jul 2026, rollout gradual), en cuentas donde ya apareció el botón **Call → Voice**, un humano (o un agente que controle la UI) *podría* iniciar una llamada desde el navegador. |
+| Herramientas de Grok/Cursor | El agente puede usar el navegador integrado (`browser_navigate`, `browser_snapshot`, `browser_click`, etc.) para clics en una página ya abierta. |
+| Objetivo de negocio distinto al TTS | Si el fin es que **suene el teléfono** del contacto y quede llamada perdida / se corte al contestar, no hace falta inyectar audio en la llamada: basta marcar y colgar. |
+
+#### Por qué **no** es una solución de producción para telemetría 24/7
+
+1. **Grok no es un demonio de alertas.** El agente corre en un chat/sesión interactiva. No está “escuchando” el motor de `gruposAlerta` a las 3 a.m. Un programa externo tendría que abrir/continuar una sesión de agente en cada urgencia; eso es frágil, caro y no está pensado como SLA operativo.
+2. **Conflicto de sesión con el bot actual.** El servidor ya mantiene WhatsApp Web en Chromium (`wa-sessions`). Abrir **otra** pestaña/perfil con el **mismo** número en el navegador de Grok compite por la sesión vinculada (candados de perfil, desconexiones, QR, “WhatsApp está abierto en otro lugar”). Dos automatizaciones sobre la misma cuenta se pisan.
+3. **Rollout incompleto.** Web Calling “puede no estar disponible aún” en la cuenta del bot (FAQ oficial). Si no aparece el botón Call, el agente no puede inventarlo.
+4. **Detección de “contestó” por UI es incierta.** Habría que scrapear el panel de llamada (textos/ARIA que Meta cambia sin aviso): “Calling…”, “Ringing…”, “Connected”, temporizador `0:01`. Falsos positivos/negativos: cortar tarde (el humano ya habló al vacío) o no cortar (queda colgado). No hay API limpia “onAnswered” en ese flujo de UI.
+5. **Permisos WebRTC / micrófono en el browser embebido.** Aunque solo se quiera marcar y colgar, el navegador de la IDE puede pedir micrófono, fallar en headless/remoto, o no completar el handshake de llamada. En entornos sin audio real la llamada puede no iniciar.
+6. **Selectores frágiles.** Cada update de WhatsApp Web rompe clics por texto/coords. El bot de producción ya sufre roturas; sumar automatización UI en Grok multiplica el mantenimiento.
+7. **ToS / riesgo de ban.** Automatizar llamadas masivas o “ring y cuelga” desde un cliente no oficial + bot de mensajes puede marcar la cuenta (spam de llamadas perdidas). Peor si es el mismo número que atiende grupos de clientes.
+8. **Latencia humana de la cadena.** Alerta → webhook → “dile a Grok” → Grok lee el chat → toma el browser → busca el contacto → Call → Voice → espera → End. En urgencia real eso puede tardar minutos o fallar si nadie tiene la sesión de Grok abierta con WA logueado.
+9. **No escala.** Un caso a la vez en un browser de IDE; varios equipos graves en paralelo no caben en “una pestaña de Grok”.
+10. **Seguridad.** Dejar WhatsApp Web logueado en la interfaz de un agente con capacidad de clic implica que cualquier prompt malicioso o error puede enviar mensajes o llamar a contactos.
+
+#### Veredicto de esta vía
+
+| Pregunta | Respuesta |
+|----------|-----------|
+| ¿Se puede prototipar a mano (humano + Grok en el browser)? | **Sí, como demo** si la cuenta ya tiene Web Calling: abrir chat → Call → Voice → End al conectar o a los 30 s. |
+| ¿Un programa puede pedirle a Grok que lo haga solo, 24/7? | **No de forma confiable** como arquitectura de alertas. Grok no sustituye un servicio en el servidor. |
+| ¿Sirve para “avisar equipo grave” en operación? | **No recomendado.** Mejor: nota de voz/DM desde el bot, o llamada PSTN (Twilio), o esperar API de llamadas en wwebjs / Cloud API. |
+| ¿Encaja con “cuando contesta corta”? | Conceptualemente es “missed call alert”; en UI es posible a medias, pero el destinatario puede molestarse y el valor es solo “me sonó WhatsApp”, sin decir qué equipo está grave — **habría que mandar texto/voz aparte igual**. |
+
+#### Si igual se quisiera un experimento controlado (no producción)
+
+1. Usar un **número de prueba** distinto al bot de grupos (segunda cuenta vinculada solo para el experimento).
+2. Confirmar que en esa cuenta ya aparece **Call → Voice** en WhatsApp Web.
+3. Probar **manual** en el browser de Cursor: marcar, ver estados, colgar al conectar; anotar selectores.
+4. Opcional: script Puppeteer **aparte** (no Grok) que haga lo mismo en un Chromium dedicado — más serio que “despertar al agente”, pero sigue siendo UI scraping frágil.
+5. Siempre acompañar con mensaje de texto: “Te llamé por el equipo ZGRU…; revisa el grupo.” Sin eso, la llamada perdida no comunica el equipo.
+
+**Conclusión:** abrir WA Web en Grok y pedirle al agente que marque/corte es una **idea de laboratorio**, no un plan operativo. No reemplaza Fase A (nota de voz) ni una llamada telefónica real.
 
 ### 2.2 Lo que sí puede el bot hoy (o con poco trabajo)
 
@@ -166,19 +209,21 @@ Hasta entonces, **no** planificar “llamada WA de 30 s” sobre `whatsapp-web.j
 
 | Idea | Veredicto |
 |------|-----------|
-| `client.makeCall` + TTS 30 s en la llamada | No existe de forma usable en WA Web / wwebjs |
+| `client.makeCall` + TTS 30 s en la llamada | No existe de forma usable en la API de wwebjs actual |
 | Contestar llamada entrante y hablar | Solo `reject`; no hay answer + stream de audio estable |
 | Automatizar UI del teléfono emparejado | Frágil, no está en el servidor, no automatizable desde este bot |
 | Enviar solo enlace `createCallLink` | No “llama”; el humano debe entrar; poco útil para urgencia |
 | Hacerlo igual que Meta Calling API en este bot | Canal distinto; no se “activa” cambiando un flag |
+| WA Web en la interfaz de Grok + agente marca 30 s / corta al contestar | Demo manual posible si hay Web Calling; **no** sirve como alerta 24/7 (sesión, SLA, selectores, conflicto con el bot). Ver §2.1-bis |
 
 ---
 
 ## 8. Decisión recomendada
 
-1. **Documentar hacia negocio:** con el bot actual **no se puede marcar una llamada WhatsApp de 30 s** a un contacto.
+1. **Documentar hacia negocio:** la API del bot **no** marca llamadas; Grok+navegador **no** es arquitectura de producción para urgencias.
 2. **Implementar el equivalente operativo:** nota de voz TTS al contacto urgente + texto DM + (ya existente) alerta de grupo y correo grave.
-3. Si más adelante exigen **llamada real que suene como teléfono**, evaluar **Twilio Voice** (rápido, paralelo) o migración a **API oficial Meta** (proyecto mayor).
+3. Si exigen que **suene el teléfono:** **Twilio Voice** (o similar) en paralelo — ahí sí hay “marcar 30 s / colgar” con control de programa, sin depender de Grok ni del UI de WA.
+4. Revisar más adelante si `whatsapp-web.js` o la Cloud API exponen llamadas salientes estables cuando el rollout de Web Calling madure en la cuenta.
 
 ---
 
@@ -200,5 +245,6 @@ Validar con operaciones:
 1. ¿Aceptan **nota de voz DM** como reemplazo de la “llamada” mientras sigamos en WhatsApp Web?
 2. ¿Un solo `contactoUrgente` por grupo o varios en ronda?
 3. ¿Quieren además llamada telefónica PSTN (Twilio) para los casos ≥6 h?
+4. ¿El interés en “llamar y cortar al contestar” es solo para que **suene** el móvil? Si sí, Twilio (o demo Grok con número de prueba) encaja mejor que forzar el bot de grupos.
 
-Con esas respuestas se puede bajar este plan a tickets de implementación sin depender de una capacidad que el simulador de WhatsApp Web no ofrece.
+Con esas respuestas se puede bajar este plan a tickets sin apostar la operación a automatizar la UI de Grok.

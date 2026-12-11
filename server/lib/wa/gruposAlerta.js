@@ -833,8 +833,15 @@ function saludoDeMenciones(cfg, now) {
 function conOperacionesCliente(relato) {
   const base = String(relato || '').trim();
   const pedido = 'Validar las operaciones del cliente.';
-  const urgente = 'La situación es urgente. Solicitamos el estatus de la atención.';
-  if (base.includes(pedido) || base.includes(urgente)) return base;
+  if (
+    base.includes(pedido) ||
+    /estatus de la atención/i.test(base) ||
+    /\burgente\b/i.test(base) ||
+    /contactar a la tienda/i.test(base) ||
+    /operaciones del cliente/i.test(base)
+  ) {
+    return base;
+  }
   return base ? `${base}\n${pedido}` : pedido;
 }
 
@@ -1077,7 +1084,7 @@ async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kin
   const fase = faseDeHoras(horas);
   const relatoBase = verificado.texto
     || (kind === 'fuera_linea' ? textoCoberturaInestable(since, now) : '');
-  const extra = textoFase(fase);
+  const extra = textoFase(fase, { kind, n: Math.floor(Number(horas) || 0) });
   const relato = conOperacionesCliente(extra ? `${relatoBase}\n${extra}` : relatoBase);
   const menciones = (cfg.menciones || []).filter((jid) => String(jid).includes('@'));
   if (kind === 'fuera_linea') {
@@ -1161,7 +1168,8 @@ async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kin
     clave: claveGrafica,
     alEnviar: (id) => guardarIdMensaje(claveEnvio, id),
   }, dispositivo, nombre);
-  if (kind === 'fuera_rango' || kind === 'apagado') {
+  // Tabla de datos solo en fuera de rango (apagado no aporta lecturas útiles).
+  if (kind === 'fuera_rango') {
     const tabla = await imagenDatosRelevantes(equipo).catch(() => null);
     if (tabla?.media) {
       anotarHistorialGrupo(cfg.jid, tabla.texto, 'alerta');
@@ -1184,6 +1192,8 @@ async function publicarSeguimiento({ cfg, dispositivo, indice, now, avisos, kind
   const equipo = equipoParaGrafica(dispositivo, indice);
   const nombre = nombreVisible(previo.nombre || equipo.nombre);
   const caja = cajaDe(dispositivo);
+  const nSeguimiento = Number(previo.nSeguimientos) || 0;
+  const horasAbiertas = previo.since ? (now.getTime() - new Date(previo.since).getTime()) / 3600000 : null;
   const relato = textoContinuacion({
     retorno: caja.ret,
     suministro: caja.sup,
@@ -1191,6 +1201,9 @@ async function publicarSeguimiento({ cfg, dispositivo, indice, now, avisos, kind
     retornoAntes: previo.retornoAviso,
     distanciaAntes: previo.distanciaAviso,
     distanciaAhora: caja.distancia,
+    kind,
+    n: nSeguimiento,
+    horas: horasAbiertas,
   });
   const menciones = (Array.isArray(previo.menciones) && previo.menciones.length ? previo.menciones : cfg.menciones || [])
     .map(String)
@@ -1225,6 +1238,7 @@ async function publicarSeguimiento({ cfg, dispositivo, indice, now, avisos, kind
   previo.distanciaEspera = null;
   previo.borde = caja.borde;
   previo.nombre = nombre;
+  previo.nSeguimientos = nSeguimiento + 1;
   if (modo === 'grafica') {
     previo.ultimaGraficaAt = now.toISOString();
     previo.mensajeId = null;
@@ -1248,7 +1262,7 @@ async function publicarSeguimiento({ cfg, dispositivo, indice, now, avisos, kind
     }),
     alEnviar: modo === 'grafica' ? (id) => guardarIdMensaje(clave, id) : null,
   }, dispositivo, nombre);
-  if (modo === 'grafica' && (kind === 'fuera_rango' || kind === 'apagado')) {
+  if (modo === 'grafica' && kind === 'fuera_rango') {
     const tabla = await imagenDatosRelevantes(equipo).catch(() => null);
     if (tabla?.media) {
       anotarHistorialGrupo(cfg.jid, tabla.texto, 'alerta');
@@ -1895,7 +1909,7 @@ export async function enviarAlertaGrupoManual({ jid, rowKey }) {
         pieza: 'grafica',
       }),
     }, dispositivo, nombre);
-    if (condicion.kind === 'fuera_rango' || condicion.kind === 'apagado') {
+    if (condicion.kind === 'fuera_rango') {
       const tabla = await imagenDatosRelevantes(equipo).catch(() => null);
       if (tabla?.media) {
         anotarHistorialGrupo(cfg.jid, tabla.texto, 'manual');
@@ -2537,7 +2551,7 @@ async function enviarGraficaElegida(jid, autor, ficha) {
     }),
   });
   const condicion = condicionDe(equipo, new Date(), indice);
-  if (condicion?.kind === 'fuera_rango' || condicion?.kind === 'apagado') {
+  if (condicion?.kind === 'fuera_rango') {
     const tabla = await imagenDatosRelevantes(equipo).catch(() => null);
     if (tabla?.media) {
       anotarHistorialGrupo(jid, tabla.texto, 'grafica');

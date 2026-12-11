@@ -148,17 +148,23 @@ const temprano = decidirSeguimiento({
 });
 assert.equal(temprano.accion, 'nada');
 
-const texto = textoContinuacion({ retorno: -11.5, suministro: -14, critico: false, distanciaAntes: 17, distanciaAhora: 10 });
+const texto = textoContinuacion({ retorno: -11.5, suministro: -14, critico: false, distanciaAntes: 17, distanciaAhora: 10, n: 0 });
 assert.equal(texto.includes('El evento continúa.'), true);
 assert.equal(texto.includes('Se acercó 7.0 °C al rango.'), true);
-assert.equal(texto.includes('¿Cuál es el estatus de la atención?'), true);
+assert.match(texto, /\?/);
+const texto2 = textoContinuacion({ retorno: -11.5, suministro: -14, distanciaAntes: 17, distanciaAhora: 10, n: 1 });
+assert.equal(texto2.includes('El evento continúa.'), false);
+assert.notEqual(texto, texto2);
 const alejado = textoContinuacion({ retorno: 8, suministro: 6, distanciaAntes: 17, distanciaAhora: 21 });
 assert.equal(alejado.includes('Se alejó 4.0 °C del rango.'), true);
-assert.equal(alejado.includes('La situación es crítica.'), false);
+assert.equal(alejado.includes('crítica'), false);
 assert.equal(fraseMovimiento(17, 17.1), 'Sigue a la misma distancia del rango.');
 const grave = textoContinuacion({ retorno: 8, suministro: 6, critico: true, retornoAntes: 5, distanciaAntes: 17, distanciaAhora: 21 });
-assert.equal(grave.includes('La situación es crítica.'), true);
+assert.match(grave, /crítica/);
 assert.equal(grave.includes('Se alejó 4.0 °C del rango.'), true);
+const apagadoSeg = textoContinuacion({ kind: 'apagado', n: 0, horas: 6 });
+assert.match(apagadoSeg, /APAGADO/);
+assert.equal(apagadoSeg.includes('Retorno'), false);
 
 const ayacucho = [{ rowKey: 'a', nombre: 'ZGRU102020 PLAZA VEA AYACUCHO' }];
 const dos = [

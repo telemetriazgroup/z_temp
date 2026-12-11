@@ -107,7 +107,7 @@ assert.equal(auto.includes('todo está normal'), false);
 
 const apagado = narrarEstadoGrupo({ energia: 0, apagadoDesde: '2026-11-28T14:00:00Z' }, new Date('2026-11-28T17:20:00Z'));
 const autoOff = redactarRelatoGrupo(apagado, { alertaAutomatica: true });
-assert.match(autoOff, /Está apagado/);
+assert.match(autoOff, /Está \*APAGADO\*/);
 
 const fuera = narrarEstadoGrupo(
   { energia: 1, fueraDesde: '2026-11-28T15:00:00Z' },
