@@ -8,6 +8,14 @@ export const HORA_MS = 60 * 60 * 1000;
 export const GRAFICA_MS = 3 * 60 * 60 * 1000;
 export const SILENCIO_MS = 3 * 60 * 60 * 1000;
 export const ZONA_CERCANA_C = 3;
+/** Antes del primer aviso al grupo: tolerancia de proximidad al borde. */
+export const PREALERTA_TOLERANCIA_1_C = 10;
+export const PREALERTA_TOLERANCIA_2_C = 5;
+
+/** Nombre con “4G” (p. ej. “ZGRU… 4G TOTTUS”). */
+export function esNombre4G(texto) {
+  return /\b4\s*g\b/i.test(String(texto || ''));
+}
 
 const RUIDO = new Set([
   'cliente', 'responde', 'responder', 'llamamos', 'llamo', 'llamaron', 'llamar', 'tienda',
@@ -93,6 +101,73 @@ export function clasificarTendencia({
 function ms(valor) {
   const n = new Date(valor || 0).getTime();
   return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * Antes del primer aviso de fuera de rango al grupo.
+ * Si está ≤10 °C del borde y la tendencia va hacia el rango → espera 30 min.
+ * Tras esa espera, si está ≤5 °C del borde → otra espera de 30 min.
+ * Si no recupera, recién entonces se avisa. Casos graves (lejos / se aleja) avisan ya.
+ */
+export function decidirPrealertaPrimera({
+  now = new Date(),
+  distancia = null,
+  sentido = 'sin_datos',
+  empeora = false,
+  etapa = 0,
+  proximaRevision = null,
+} = {}) {
+  const usadas = Number(etapa) || 0;
+  const ahora = now.getTime();
+  const revision = ms(proximaRevision);
+  if (revision > ahora) {
+    return {
+      accion: 'nada',
+      motivo: 'en espera por proximidad al rango',
+      etapa: usadas,
+      proximaEnMs: revision - ahora,
+    };
+  }
+  const d = Number(distancia);
+  if (usadas >= 2) {
+    return {
+      accion: 'avisar',
+      motivo: 'agotadas esperas por proximidad al rango',
+      etapa: usadas,
+    };
+  }
+  if (!Number.isFinite(d) || d <= 0) {
+    return { accion: 'avisar', motivo: 'sin distancia fuera de rango', etapa: usadas };
+  }
+  if (empeora || sentido === 'aleja') {
+    return { accion: 'avisar', motivo: 'tendencia se aleja del rango', etapa: usadas };
+  }
+  if (usadas === 0) {
+    // Primera vez: ≤10 °C del borde y no se aleja → diferir 30 min (leve / recuperable).
+    if (d <= PREALERTA_TOLERANCIA_1_C) {
+      return {
+        accion: 'espera',
+        motivo: 'proximidad ≤10 °C al rango (evento no avisado)',
+        etapa: 1,
+        proximaEnMs: ESPERA_MS,
+      };
+    }
+    return { accion: 'avisar', motivo: 'fuera de tolerancia de proximidad', etapa: 0 };
+  }
+  // usadas === 1: tras la primera espera, ≤5 °C → otra media hora
+  if (d <= PREALERTA_TOLERANCIA_2_C) {
+    return {
+      accion: 'espera',
+      motivo: 'proximidad ≤5 °C tras primera espera (evento no avisado)',
+      etapa: 2,
+      proximaEnMs: ESPERA_MS,
+    };
+  }
+  return {
+    accion: 'avisar',
+    motivo: 'sigue fuera tras espera por proximidad',
+    etapa: usadas,
+  };
 }
 
 /**

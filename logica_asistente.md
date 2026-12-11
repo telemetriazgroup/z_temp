@@ -6,6 +6,10 @@ Documento del seguimiento de WhatsApp. El reloj ya está en el asistente: la pri
 
 La primera vez que un equipo cumple el tiempo programado (2 h o 3 h fuera de rango, apagado o sin cobertura) el grupo ve la gráfica de 12 h y el cuadro de datos, con las personas etiquetadas.
 
+Antes de ese primer aviso de fuera de rango, si el retorno está cerca del borde (≤10 °C) y no se aleja, el asistente espera 30 minutos sin escribir al grupo. Si tras esa espera sigue ≤5 °C del borde, espera otros 30 minutos. Solo si no recupera se manda la gráfica. Esos aplazamientos se anotan en el incidente como «evento no avisado por proximidad al rango». Casos lejos del borde o que se alejan avisan de inmediato.
+
+Equipos cuyo nombre incluye «4G»: sin trama o cobertura inestable se clasifican como **APAGADO**, no como sin cobertura (en 4G la falta de datos indica que el equipo se apagó).
+
 A partir de ahí el grupo no vuelve a recibir esa imagen cada hora. Los casos que siguen abiertos se recuerdan con un texto, como respuesta a la gráfica ya enviada. Una gráfica nueva sale solo en tres situaciones:
 
 - acaba de abrirse otro equipo;
@@ -31,7 +35,19 @@ Un caso nuevo no se mezcla con los recordatorios. Cuando otro dispositivo cumple
 
 El primer aviso sigue respetando la ventana del grupo, el umbral de 2 h o el que tenga configurado, el deshielo de hasta 2 h y la cola entre equipos.
 
-## La espera de 30 minutos
+## Prealerta antes del primer aviso (fuera de rango)
+
+Cuando el umbral de horas ya se cumplió y todavía no se ha avisado al grupo:
+
+1. Si la distancia al borde es **> 10 °C**, o la tendencia se aleja → se avisa ya (gráfica 12 h).
+2. Si está **≤ 10 °C** del borde y no se aleja → espera 30 min. No se escribe en WhatsApp. Se guarda en el incidente: *Evento no avisado por proximidad al rango*.
+3. A los 30 min, si está **≤ 5 °C** del borde y no se aleja → otra espera de 30 min (misma nota en incidente).
+4. Si tras esas esperas sigue fuera → primer aviso al grupo.
+5. Si en cualquier espera vuelve a rango → se cierra el incidente sin aviso de «fuera» ni de «volvió» al grupo (recuperación leve).
+
+Ejemplo: set −25 °C, rango −35 a −15. Retorno −5.6 °C → 9.4 °C del borde (−15) → dentro de 10 °C → espera 30 min. Luego −11 °C → 4 °C del borde → espera otros 30 min. Si no entra a rango, recién ahí se alerta.
+
+## La espera de 30 minutos (después del primer aviso)
 
 Esto aplica al fuera de rango. Apagado y cobertura no tienen pendiente de temperatura: en esos casos se cumple el reloj de la tabla, sin espera extra.
 
@@ -112,8 +128,8 @@ El incidente automático que ya se abre con la primera alerta es el expediente. 
 Cada nota de decisión lleva:
 
 - hora de Lima;
-- acción: `grafica`, `texto`, `espera` o `silencio`;
-- motivo, en una frase: primera alerta, hora cumplida, pendiente hacia el rango, empeora, respuesta de Juan, tercera espera agotada, volvió a rango;
+- acción: `grafica`, `texto`, `espera`, `prealerta` o `silencio`;
+- motivo, en una frase: primera alerta, hora cumplida, pendiente hacia el rango, proximidad ≤10 °C, empeora, respuesta de Juan, tercera espera agotada, volvió a rango;
 - retorno, suministro, set y borde usado;
 - distancia al borde y si la pendiente baja, sube o no hay datos;
 - esperas de 30 minutos ya usadas en este ciclo (0, 1, 2 o 3);
@@ -155,9 +171,9 @@ Estos pedazos ya están y el asistente nuevo los usa en lugar de crear otro cana
 
 ## Qué queda igual
 
-- El primer aviso, cuando se cumple el umbral, sigue llevando gráfica, cuadro y etiquetas.
-- La vuelta a rango, a cobertura o el encendido se avisan en cuanto ocurren, también durante una espera de 30 minutos.
-- Apagado y cobertura usan el reloj de 1 h en texto y 3 h en gráfica, sin la espera por pendiente.
+- El primer aviso (tras umbral y, si aplica, prealerta de proximidad) sigue llevando gráfica, cuadro y etiquetas.
+- La vuelta a rango, a cobertura o el encendido se avisan en cuanto ocurren, también durante una espera de 30 minutos — salvo recuperación durante prealerta (sin aviso al grupo).
+- Apagado y cobertura usan el reloj configurado en texto y gráfica, sin la espera por pendiente de temperatura. 4G sin trama = apagado.
 - No se manda un mensaje de prueba al grupo para validar esta lógica. Se prueba con la serie guardada y con el texto que el asistente habría enviado.
 
 ## Orden para construirlo

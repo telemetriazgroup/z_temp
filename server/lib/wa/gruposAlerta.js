@@ -28,8 +28,10 @@ import {
   SILENCIO_MS,
   bordeUsado,
   clasificarTendencia,
+  decidirPrealertaPrimera,
   decidirSeguimiento,
   distanciaAlBorde,
+  esNombre4G,
   horaLimaCorta,
   notaDecision,
   reconocerAtencion,
@@ -496,13 +498,22 @@ export function historialDeGrupo(jid) {
 }
 
 function leerAvisos() {
-  const raw = readJson(AVISOS, { episodios: {}, enviados: {}, suspendidos: {}, escuchas: [], graves: {}, abiertos: {} });
+  const raw = readJson(AVISOS, {
+    episodios: {},
+    enviados: {},
+    suspendidos: {},
+    escuchas: [],
+    graves: {},
+    abiertos: {},
+    prealerta: {},
+  });
   if (!raw.episodios) raw.episodios = {};
   if (!raw.enviados) raw.enviados = {};
   if (!raw.suspendidos) raw.suspendidos = {};
   if (!Array.isArray(raw.escuchas)) raw.escuchas = [];
   if (!raw.graves) raw.graves = {};
   if (!raw.abiertos) raw.abiertos = {};
+  if (!raw.prealerta) raw.prealerta = {};
   return raw;
 }
 
@@ -528,9 +539,30 @@ function guardarAvisos(avisos) {
   writeJson(AVISOS, avisos);
 }
 
-function condicionDe(dispositivo, now) {
+function nombreParaClasificar(dispositivo, indice) {
+  const rowKey = deviceRowKey(dispositivo);
+  const deIndice = indice ? nombreDe(dispositivo, indice) : '';
+  const guardado = getDeviceNameByRowKey(rowKey) || '';
+  const imeiName = dispositivo?.imei
+    ? getDeviceNameByImei(String(dispositivo.imei)) || ''
+    : '';
+  return [deIndice, guardado, imeiName, dispositivo?.nombre_contenedor, dispositivo?.nombre]
+    .filter(Boolean)
+    .join(' ');
+}
+
+function condicionDe(dispositivo, now, indice = null) {
   const cobertura = marcaCobertura(dispositivo, now);
   if (cobertura.inestable) {
+    // Equipos 4G sin trama = apagados, no “sin cobertura”.
+    if (esNombre4G(nombreParaClasificar(dispositivo, indice))) {
+      return {
+        kind: 'apagado',
+        horas: cobertura.horas,
+        since: cobertura.since || dispositivo?.ultima_actualizacion || null,
+        motivo: '4g_sin_datos',
+      };
+    }
     return {
       kind: 'fuera_linea',
       horas: cobertura.horas,
@@ -1012,8 +1044,9 @@ async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kin
       return false;
     }
   }
-  if (kind === 'fuera_linea') {
-    const guardado = avisos.episodios?.[claveEp]?.kind === 'fuera_linea' ? avisos.episodios[claveEp].since : null;
+  const es4gApagado = kind === 'apagado' && esNombre4G(nombre);
+  if (kind === 'fuera_linea' || es4gApagado) {
+    const guardado = avisos.episodios?.[claveEp]?.kind === kind ? avisos.episodios[claveEp].since : null;
     const ancla = await anclarCobertura(dispositivo, now, guardado, dispositivo.ultima_actualizacion || null, {
       confirmar: true,
     });
@@ -1272,7 +1305,7 @@ async function despacharColaGrupo({ avisos, activos, porClave, porImei, indice, 
     const cfg = porJid.get(item.jid);
     const dispositivo = cfg ? dispositivoGuardado(porClave, porImei, item.rowKey) : null;
     if (!cfg || !dispositivo || !enVentanaDeGrupo(cfg, now) || alertaSuspendida(item.rowKey)) return false;
-    const condicion = condicionDe(dispositivo, now);
+    const condicion = condicionDe(dispositivo, now, indice);
     if (!condicion || condicion.kind !== item.kind) return false;
     if (item.ronda === 'texto' || item.ronda === 'grafica') {
       return publicarSeguimiento({
@@ -1413,8 +1446,13 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
       if (!dispositivo) continue;
       const claveEp = `${rowKey}`;
       vistos.add(claveEp);
-      const condicion = condicionDe(dispositivo, now);
+      const condicion = condicionDe(dispositivo, now, indice);
       if (!condicion) {
+        const habiaPrealerta = Boolean(avisos.prealerta?.[rowKey]);
+        if (habiaPrealerta) {
+          delete avisos.prealerta[rowKey];
+          cambio = true;
+        }
         const abiertos = enviosAbiertosDe(avisos, cfg.jid, rowKey);
         const recuperables = abiertosListosParaVuelta(abiertos, dispositivo);
         const pendienteFuera = abiertos.some(
@@ -1472,14 +1510,20 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
               console.warn('[wa-grupo] cierre', e.message)
             );
           }
+        } else if (habiaPrealerta) {
+          void cerrarSeguimientoAutomatico(
+            rowKey,
+            'Volvió a rango sin aviso al grupo (proximidad al rango).'
+          ).catch((e) => console.warn('[wa-grupo] cierre prealerta', e.message));
         }
         continue;
       }
       let since = condicion.since;
       let horas = condicion.horas;
-      if (condicion.kind === 'fuera_linea') {
-        const guardado = avisos.episodios[claveEp]?.kind === 'fuera_linea' ? avisos.episodios[claveEp].since : null;
-        const umbralLinea = umbralDeEquipo(cfg, 'fuera_linea', rowKey);
+      if (condicion.kind === 'fuera_linea' || condicion.motivo === '4g_sin_datos') {
+        const kindEp = condicion.kind;
+        const guardado = avisos.episodios[claveEp]?.kind === kindEp ? avisos.episodios[claveEp].since : null;
+        const umbralLinea = umbralDeEquipo(cfg, kindEp, rowKey);
         const previoRef = referenciaCobertura({ flota: condicion.since, guardado, ultimaLectura: null, now });
         const ancla = await anclarCobertura(dispositivo, now, guardado, condicion.since, {
           confirmar: Number(previoRef.horas) >= umbralLinea,
@@ -1489,10 +1533,10 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
           horas = ancla.horas;
           if (
             !avisos.episodios[claveEp] ||
-            avisos.episodios[claveEp].kind !== 'fuera_linea' ||
+            avisos.episodios[claveEp].kind !== kindEp ||
             avisos.episodios[claveEp].since !== since
           ) {
-            avisos.episodios[claveEp] = { kind: 'fuera_linea', since };
+            avisos.episodios[claveEp] = { kind: kindEp, since };
             cambio = true;
           }
         }
@@ -1536,6 +1580,66 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
       const previoEnvio = avisos.enviados?.[claveEnvio];
       const abierto = previoEnvio && typeof previoEnvio === 'object' && previoEnvio.abierto !== false;
       const primera = !abierto && puedeAvisarDeNuevo(previoEnvio, now);
+      if (primera && condicion.kind === 'fuera_rango') {
+        const caja = cajaDe(dispositivo);
+        const prevPre = avisos.prealerta?.[rowKey];
+        const muestras = await muestrasRetorno(dispositivo, now);
+        const tendencia = clasificarTendencia({
+          muestras,
+          retornoActual: caja.ret,
+          min: caja.min,
+          max: caja.max,
+          distanciaAviso: prevPre?.distancia ?? null,
+          distanciaEspera: prevPre?.distancia,
+        });
+        const distanciaAhora = tendencia.distancia ?? caja.distancia;
+        const pre = decidirPrealertaPrimera({
+          now,
+          distancia: distanciaAhora,
+          sentido: tendencia.sentido,
+          empeora: tendencia.empeora === true,
+          etapa: prevPre?.etapa || 0,
+          proximaRevision: prevPre?.proximaRevision || null,
+        });
+        if (pre.accion === 'nada') continue;
+        if (pre.accion === 'espera') {
+          avisos.prealerta[rowKey] = {
+            kind: 'fuera_rango',
+            etapa: pre.etapa,
+            proximaRevision: new Date(now.getTime() + pre.proximaEnMs).toISOString(),
+            distancia: distanciaAhora,
+            since: since || null,
+            updatedAt: now.toISOString(),
+          };
+          cambio = true;
+          void anotarDecision({
+            dispositivo,
+            nombre: nombreVisible(nombreDe(dispositivo, indice)),
+            texto: notaDecision({
+              now,
+              accion: 'prealerta',
+              motivo: pre.motivo,
+              retorno: caja.ret,
+              suministro: caja.sup,
+              set: caja.set,
+              borde: caja.borde,
+              distancia: distanciaAhora,
+              tendencia,
+              esperas: pre.etapa,
+              proxima: avisos.prealerta[rowKey].proximaRevision,
+              extra: 'Evento no avisado por proximidad al rango.',
+            }),
+          });
+          continue;
+        }
+        if (avisos.prealerta?.[rowKey]) {
+          delete avisos.prealerta[rowKey];
+          cambio = true;
+        }
+      } else if (primera && avisos.prealerta?.[rowKey]) {
+        delete avisos.prealerta[rowKey];
+        cambio = true;
+      }
       if (primera && anotarCola(avisos, { jid: cfg.jid, rowKey, kind: condicion.kind, ronda: 1 })) cambio = true;
       if (abierto && tocaRevisar(previoEnvio, now, true)) {
         const caja = cajaDe(dispositivo);
@@ -1643,11 +1747,13 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
 
 function criterioDe(kind) {
   if (kind === 'fuera_linea') {
-    return 'Cobertura inestable: solo si lleva más de 2 horas en WAIT, OFFLINE o sin trama reciente. Antes de avisar se buscan las últimas 12 h y la hora cuenta desde la última lectura real. Si esa lectura es más nueva, el evento se guarda con esa referencia y no se envía hasta cumplir el umbral. El aviso pide validar que el equipo puede estar apagado.';
+    return 'Cobertura inestable: solo si lleva más de 2 horas en WAIT, OFFLINE o sin trama reciente. Antes de avisar se buscan las últimas 12 h y la hora cuenta desde la última lectura real. Si esa lectura es más nueva, el evento se guarda con esa referencia y no se envía hasta cumplir el umbral. El aviso pide validar que el equipo puede estar apagado. Equipos cuyo nombre incluye 4G no usan este criterio: sin datos se clasifican como apagado.';
   }
-  if (kind === 'apagado') return 'El equipo figura apagado. Avisa al cumplir el umbral de apagado.';
+  if (kind === 'apagado') {
+    return 'El equipo figura apagado (o 4G sin trama). Avisa al cumplir el umbral de apagado.';
+  }
   if (kind === 'fuera_rango') {
-    return 'El retorno está fuera de la banda. Antes de avisar se revisa la gráfica de 12 h: las horas cuentan desde la última vez que el retorno volvió a rango. Un deshielo de hasta 2 h se descuenta. Avisa al cumplir el umbral.';
+    return 'El retorno está fuera de la banda. Antes del primer aviso al grupo, si está ≤10 °C del borde y baja hacia el rango se espera 30 min; si luego está ≤5 °C se espera otros 30 min (evento no avisado por proximidad). Un deshielo de hasta 2 h se descuenta. Avisa al cumplir el umbral y esas esperas.';
   }
   return 'El enlace es reciente y no hay apagado ni salida de rango. No corresponde alerta.';
 }
@@ -1665,13 +1771,14 @@ export async function auditarAlertasGrupo(now = new Date()) {
     if (cfg.activo !== true) continue;
     for (const rowKey of clavesAlertaAutomatica(cfg)) {
       const dispositivo = dispositivoGuardado(porClave, porImei, rowKey);
-      const condicion = dispositivo ? condicionDe(dispositivo, now) : null;
+      const condicion = dispositivo ? condicionDe(dispositivo, now, indice) : null;
       let horas = condicion?.horas ?? null;
       let since = condicion?.since || null;
       let graficaEnRango = false;
-      if (condicion?.kind === 'fuera_linea') {
-        const guardado = avisos.episodios?.[rowKey]?.kind === 'fuera_linea' ? avisos.episodios[rowKey].since : null;
-        const umbralLinea = umbralDeEquipo(cfg, 'fuera_linea', rowKey);
+      if (condicion?.kind === 'fuera_linea' || condicion?.motivo === '4g_sin_datos') {
+        const kindEp = condicion.kind;
+        const guardado = avisos.episodios?.[rowKey]?.kind === kindEp ? avisos.episodios[rowKey].since : null;
+        const umbralLinea = umbralDeEquipo(cfg, kindEp, rowKey);
         const previoRef = referenciaCobertura({ flota: condicion.since, guardado, ultimaLectura: null, now });
         const ancla = await anclarCobertura(dispositivo, now, guardado, condicion.since, {
           confirmar: Number(previoRef.horas) >= umbralLinea,
@@ -1680,7 +1787,7 @@ export async function auditarAlertasGrupo(now = new Date()) {
           since = ancla.since;
           horas = ancla.horas;
         }
-      } else if (condicion && condicion.kind !== 'fuera_linea') {
+      } else if (condicion) {
         const motor = episodes[rowKey];
         const previo = avisos.episodios?.[rowKey];
         const guardado =
@@ -1752,13 +1859,13 @@ export async function enviarAlertaGrupoManual({ jid, rowKey }) {
     throw error;
   }
   const now = new Date();
-  const condicion = condicionDe(dispositivo, now);
+  const indice = indiceNombres();
+  const condicion = condicionDe(dispositivo, now, indice);
   if (!condicion) {
     const error = new Error('Este equipo no tiene una condición para alertar.');
     error.status = 400;
     throw error;
   }
-  const indice = indiceNombres();
   const equipo = equipoParaGrafica(dispositivo, indice);
   const nombre = nombreVisible(equipo.nombre);
   const since = condicion.since;
@@ -2429,7 +2536,7 @@ async function enviarGraficaElegida(jid, autor, ficha) {
       pieza: 'grafica',
     }),
   });
-  const condicion = condicionDe(equipo, new Date());
+  const condicion = condicionDe(equipo, new Date(), indice);
   if (condicion?.kind === 'fuera_rango' || condicion?.kind === 'apagado') {
     const tabla = await imagenDatosRelevantes(equipo).catch(() => null);
     if (tabla?.media) {

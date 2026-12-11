@@ -24,6 +24,7 @@ import {
   HORAS_COMPRESOR,
   HORAS_EVAPORADOR,
 } from '../sensoresAlerta.js';
+import { esNombre4G } from './asistenteLogica.js';
 
 function horasTexto(h) {
   if (h == null || Number.isNaN(h)) return '—';
@@ -344,13 +345,31 @@ function textoSinCobertura(since, narrado, now) {
   return obs ? `${base}\nObservaciones: ${obs}` : base;
 }
 
+function textoApagado4G(since, narrado, now) {
+  const cuando = since ? ` desde ${horaConversada(since, now)}` : '';
+  const obs = quitarEstadoEncendido(narrado?.texto);
+  const base = `El equipo está APAGADO${cuando}. En equipos 4G la falta de datos indica apagado, no pérdida de cobertura. Gráfica de 12 horas.`;
+  return obs ? `${base}\nObservaciones: ${obs}` : base;
+}
+
 export async function relatoParaGrupo(e, opts = {}) {
   const cobertura = marcaCobertura(e);
+  const es4g = esNombre4G(e?.nombre || e?.nombre_contenedor || '');
   const banda = bandaNormal(e, null);
   const doce = await filasHistorial(e, 12);
   let filas = (doce.filas || []).map((row) => filaConCodigo(row, e.codigo));
   if (!filas.length) {
     if (cobertura.inestable) {
+      if (es4g) {
+        return {
+          hayNovedad: true,
+          coberturaInestable: false,
+          kindEvento: 'apagado',
+          desdeEvento: cobertura.since,
+          horasEvento: cobertura.horas,
+          texto: textoApagado4G(cobertura.since, { texto: '' }, new Date()),
+        };
+      }
       return {
         hayNovedad: true,
         coberturaInestable: true,
@@ -424,7 +443,7 @@ export async function relatoParaGrupo(e, opts = {}) {
   let horasEvento = null;
   if (sinCobertura) {
     desdeEvento = cobertura.since || (ultimaMs ? new Date(ultimaMs).toISOString() : null);
-    kindEvento = 'fuera_linea';
+    kindEvento = es4g ? 'apagado' : 'fuera_linea';
     horasEvento = cobertura.horas != null ? cobertura.horas : horasMuestra;
   } else if (apagado?.since) {
     kindEvento = 'apagado';
@@ -439,9 +458,14 @@ export async function relatoParaGrupo(e, opts = {}) {
   if (sinCobertura) {
     return {
       hayNovedad: true,
-      coberturaInestable: true,
+      coberturaInestable: !es4g,
       ...marca,
-      texto: redactarRelatoGrupo(narrado, { sinCobertura: true, since: desdeEvento, now: ahora }),
+      texto: redactarRelatoGrupo(narrado, {
+        sinCobertura: !es4g,
+        apagado4g: es4g,
+        since: desdeEvento,
+        now: ahora,
+      }),
     };
   }
   if (opts.alertaAutomatica) {
@@ -451,7 +475,11 @@ export async function relatoParaGrupo(e, opts = {}) {
 }
 
 /** Texto que sale en el grupo: sin “está encendido” en la alerta automática, y sin “todo está normal” si no hay cobertura. */
-export function redactarRelatoGrupo(narrado, { alertaAutomatica = false, sinCobertura = false, since = null, now = new Date() } = {}) {
+export function redactarRelatoGrupo(
+  narrado,
+  { alertaAutomatica = false, sinCobertura = false, apagado4g = false, since = null, now = new Date() } = {}
+) {
+  if (apagado4g) return textoApagado4G(since, narrado, now);
   if (sinCobertura) return textoSinCobertura(since, narrado, now);
   if (alertaAutomatica) {
     const limpio = quitarEstadoEncendido(narrado?.texto);

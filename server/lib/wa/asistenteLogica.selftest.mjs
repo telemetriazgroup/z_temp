@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import {
   clasificarTendencia,
+  decidirPrealertaPrimera,
   decidirSeguimiento,
   distanciaAlBorde,
+  esNombre4G,
   fraseMovimiento,
   reconocerAtencion,
   textoContinuacion,
@@ -168,5 +170,61 @@ assert.equal(reconocerAtencion('ayacuchi sin respuesta de tienda', ayacucho).row
 assert.equal(reconocerAtencion('zgru102020 ya llamamos', dos).rowKeys[0], 'a');
 assert.equal(reconocerAtencion('plaza vea revisen', dos).tipo, 'varios');
 assert.equal(reconocerAtencion('cliente no responde', ayacucho).tipo, 'ninguno');
+
+assert.equal(esNombre4G('ZGRU7500118 4G TOTTUS 3XL Chosica'), true);
+assert.equal(esNombre4G('ZGRU517570 PLAZA VEA VENTANILLA'), false);
+assert.equal(esNombre4G('equipo 4 g sur'), true);
+
+// Prealerta: set −25, rango −35…−15; retorno −5.6 → 9.4 °C del borde → espera
+const pre1 = decidirPrealertaPrimera({
+  now: t0,
+  distancia: distanciaAlBorde(-5.6, -35, -15),
+  sentido: 'acerca',
+  etapa: 0,
+});
+assert.equal(pre1.accion, 'espera');
+assert.equal(pre1.etapa, 1);
+assert.equal(distanciaAlBorde(-5.6, -35, -15), 9.4);
+
+// Tras 30 min a −11 → 4 °C del borde → segunda espera
+const tPre2 = new Date(t0.getTime() + media);
+const pre2 = decidirPrealertaPrimera({
+  now: tPre2,
+  distancia: distanciaAlBorde(-11, -35, -15),
+  sentido: 'igual',
+  etapa: 1,
+  proximaRevision: tPre2,
+});
+assert.equal(pre2.accion, 'espera');
+assert.equal(pre2.etapa, 2);
+
+// Lejos del borde (>10 °C) → avisar ya
+const preLejos = decidirPrealertaPrimera({
+  now: t0,
+  distancia: 17,
+  sentido: 'igual',
+  etapa: 0,
+});
+assert.equal(preLejos.accion, 'avisar');
+
+// Se aleja → avisar aunque esté cerca
+const preAleja = decidirPrealertaPrimera({
+  now: t0,
+  distancia: 8,
+  sentido: 'aleja',
+  empeora: true,
+  etapa: 0,
+});
+assert.equal(preAleja.accion, 'avisar');
+
+// Agotadas las dos esperas → avisar
+const preFin = decidirPrealertaPrimera({
+  now: new Date(tPre2.getTime() + media),
+  distancia: 3,
+  sentido: 'igual',
+  etapa: 2,
+  proximaRevision: new Date(tPre2.getTime() + media),
+});
+assert.equal(preFin.accion, 'avisar');
 
 console.log('asistente-ok');
