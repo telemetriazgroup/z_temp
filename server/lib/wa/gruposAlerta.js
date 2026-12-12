@@ -53,6 +53,7 @@ import {
   debeAvisarUrgente,
   dispararAvisoUrgente,
   listarHistorialAvisoUrgente,
+  mensajeUrgenteWebhook,
   normalizarAvisoUrgente,
   probarAvisoUrgenteCompleto,
 } from './avisoUrgente.js';
@@ -291,6 +292,7 @@ function cerrarEnviosDeGrupo(avisos, jid, rowKey, now) {
     if (previo && previo.abierto !== false) {
       previo.abierto = false;
       previo.cerrado = now.toISOString();
+      previo.avisoUrgentePendiente = false;
       if (!previo.at) previo.at = now.toISOString();
       cambio = true;
     }
@@ -312,6 +314,7 @@ function cerrarEnviosDe(avisos, rowKey, now) {
     }
     if (previo && previo.abierto !== false) {
       previo.abierto = false;
+      previo.avisoUrgentePendiente = false;
       if (!previo.at) previo.at = now.toISOString();
       cambio = true;
     }
@@ -1726,6 +1729,74 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
           proximaRevision: previoEnvio.proximaRevision,
           tendencia,
         });
+        const procesarUrgente = (decisionAccion, { soloPendiente = false } = {}) => {
+          const evalUrgente = debeAvisarUrgente({
+            cfg,
+            kind: condicion.kind,
+            decisionAccion,
+            esperasHechas: Number(previoEnvio.esperasHechas) || Number(previoEnvio.esperas) || 0,
+            caja,
+            yaEnviadoUrgente: Boolean(previoEnvio.avisoUrgenteAt),
+            now,
+            soloRevalidarPendiente: soloPendiente,
+          });
+          const nombreBase =
+            previoEnvio.nombre || nombreVisible(nombreDe(dispositivo, indice));
+          if (evalUrgente.diferir) {
+            if (!previoEnvio.avisoUrgentePendiente) {
+              previoEnvio.avisoUrgentePendiente = true;
+              cambio = true;
+              void anotarDecision({
+                dispositivo,
+                nombre: nombreBase,
+                texto: `${horaLimaCorta(now)} aviso_urgente_diferido. ${evalUrgente.motivo}.`,
+              });
+            }
+            return evalUrgente;
+          }
+          if (evalUrgente.si) {
+            const equipoUrg = equipoParaGrafica(dispositivo, indice);
+            const nombreUrg = nombreVisible(previoEnvio.nombre || equipoUrg.nombre);
+            const horasUrg = previoEnvio.since ? horasEntre(previoEnvio.since, now) : null;
+            previoEnvio.avisoUrgenteAt = now.toISOString();
+            previoEnvio.avisoUrgentePendiente = false;
+            cambio = true;
+            void dispararAvisoUrgente({
+              cfg,
+              dispositivo,
+              equipo: equipoUrg,
+              nombre: nombreUrg,
+              kind: condicion.kind,
+              horas: horasUrg,
+              caja,
+              evalUrgente,
+              anotarDecision,
+            }).catch((e) => console.warn('[wa-grupo] aviso urgente', e.message));
+            return evalUrgente;
+          }
+          if (previoEnvio.avisoUrgentePendiente) {
+            previoEnvio.avisoUrgentePendiente = false;
+            cambio = true;
+            void anotarDecision({
+              dispositivo,
+              nombre: nombreBase,
+              texto: `${horaLimaCorta(now)} aviso_urgente_cancelado. Ya no aplica tras revalidar: ${evalUrgente.motivo}.`,
+            });
+          } else if (
+            cfg?.avisoUrgente?.activo === true &&
+            condicion.kind === 'fuera_rango' &&
+            (Number(previoEnvio.esperasHechas) || 0) >= 1 &&
+            !soloPendiente
+          ) {
+            void anotarDecision({
+              dispositivo,
+              nombre: nombreBase,
+              texto: `${horaLimaCorta(now)} sin_aviso_urgente. ${evalUrgente.motivo}.`,
+            });
+          }
+          return evalUrgente;
+        };
+
         if (decision.accion === 'espera') {
           avisos.cola = (avisos.cola || []).filter(
             (x) => !(x.jid === cfg.jid && x.rowKey === rowKey && x.kind === condicion.kind)
@@ -1756,43 +1827,12 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
               extra: 'No se avisó al grupo.',
             }),
           });
-        } else if (decision.accion === 'texto' || decision.accion === 'grafica') {
-          const evalUrgente = debeAvisarUrgente({
-            cfg,
-            kind: condicion.kind,
-            decisionAccion: decision.accion,
-            esperasHechas: Number(previoEnvio.esperasHechas) || Number(previoEnvio.esperas) || 0,
-            caja,
-            yaEnviadoUrgente: Boolean(previoEnvio.avisoUrgenteAt),
-          });
-          if (evalUrgente.si) {
-            const equipoUrg = equipoParaGrafica(dispositivo, indice);
-            const nombreUrg = nombreVisible(previoEnvio.nombre || equipoUrg.nombre);
-            const horasUrg = previoEnvio.since ? horasEntre(previoEnvio.since, now) : null;
-            previoEnvio.avisoUrgenteAt = now.toISOString();
-            cambio = true;
-            void dispararAvisoUrgente({
-              cfg,
-              dispositivo,
-              equipo: equipoUrg,
-              nombre: nombreUrg,
-              kind: condicion.kind,
-              horas: horasUrg,
-              caja,
-              evalUrgente,
-              anotarDecision,
-            }).catch((e) => console.warn('[wa-grupo] aviso urgente', e.message));
-          } else if (
-            cfg?.avisoUrgente?.activo === true &&
-            condicion.kind === 'fuera_rango' &&
-            (Number(previoEnvio.esperasHechas) || 0) >= 1
-          ) {
-            void anotarDecision({
-              dispositivo,
-              nombre: previoEnvio.nombre || nombreVisible(nombreDe(dispositivo, indice)),
-              texto: `${horaLimaCorta(now)} sin_aviso_urgente. ${evalUrgente.motivo}.`,
-            });
+          // Si quedó pendiente fuera de horario, al volver a ventana se revalida aquí.
+          if (previoEnvio.avisoUrgentePendiente && !previoEnvio.avisoUrgenteAt) {
+            procesarUrgente('grafica', { soloPendiente: true });
           }
+        } else if (decision.accion === 'texto' || decision.accion === 'grafica') {
+          const evalUrgente = procesarUrgente(decision.accion);
           if (
             anotarCola(avisos, {
               jid: cfg.jid,
@@ -2895,6 +2935,8 @@ export async function demoAvisoUrgenteGrupo({
   mensaje = null,
   telefonosLlamada = null,
   telefonosDm = null,
+  contactosLlamada = null,
+  contactosDm = null,
   duracionSeg = null,
 } = {}) {
   const cfg = configDeGrupo(jid);
@@ -2934,11 +2976,16 @@ export async function demoAvisoUrgenteGrupo({
   const caja = cajaDe(dispositivo);
   const horas = condicion?.since ? horasEntre(condicion.since, now) : null;
   const au = normalizarAvisoUrgente(cfg.avisoUrgente);
+  const mensajeDemo =
+    String(mensaje || '').trim() ||
+    mensajeUrgenteWebhook({ nombre, kind });
   return probarAvisoUrgenteCompleto({
     au,
-    mensaje,
+    mensaje: mensajeDemo,
     telefonosLlamada,
     telefonosDm,
+    contactosLlamada,
+    contactosDm,
     duracionSeg,
     equipo,
     nombre,

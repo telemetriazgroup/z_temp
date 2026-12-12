@@ -392,6 +392,8 @@ export function createWaRouter({ actorOf }) {
           mensaje: req.body?.mensaje,
           telefonosLlamada: req.body?.telefonosLlamada,
           telefonosDm: req.body?.telefonosDm,
+          contactosLlamada: req.body?.contactosLlamada,
+          contactosDm: req.body?.contactosDm,
           duracionSeg: req.body?.duracionSeg,
         });
         if (data.webhook && data.webhook.ok === false) {

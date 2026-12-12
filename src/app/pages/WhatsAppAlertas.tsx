@@ -75,8 +75,12 @@ type GrupoWa = {
     telefono?: string;
     telefonosLlamada?: string[];
     telefonosDm?: string[];
+    contactosLlamada?: { nombre?: string; telefono: string }[];
+    contactosDm?: { nombre?: string; telefono: string }[];
     margenC?: number;
     duracionSeg?: number;
+    horaDesde?: number;
+    horaHasta?: number;
   };
 };
 type HistorialGrupo = { jid: string; texto: string; tipo: string; at: string };

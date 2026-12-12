@@ -5,6 +5,8 @@ import { Input } from '../components/ui/input';
 
 const BASE = import.meta.env.VITE_CORREO_API_BASE ?? '/reefer/api/correo';
 
+type ContactoAu = { nombre?: string; telefono: string };
+
 type ParticipanteWa = { jid: string; numero: string; nombre: string; admin: boolean };
 type GrupoWa = {
   jid: string;
@@ -20,8 +22,12 @@ type GrupoWa = {
     telefono?: string;
     telefonosLlamada?: string[];
     telefonosDm?: string[];
+    contactosLlamada?: ContactoAu[];
+    contactosDm?: ContactoAu[];
     margenC?: number;
     duracionSeg?: number;
+    horaDesde?: number;
+    horaHasta?: number;
   };
 };
 
@@ -36,7 +42,9 @@ type HistItem = {
   imei?: string | null;
   kind?: string | null;
   mensaje?: string;
+  mensajes?: string[];
   numerosLlamada?: string[];
+  contactosLlamada?: ContactoAu[];
   numerosDm?: string[];
   duracionSeg?: number;
   webhookOk?: boolean;
@@ -81,15 +89,51 @@ function momento(iso: string | null | undefined): string {
   }).format(fecha);
 }
 
-function textoLista(nums: string[] | undefined): string {
-  return (nums || []).join('\n');
+/** Misma limpieza que el servidor: sin ZGRU / 4G / números 9… / 100… */
+function nombreParaAudio(value: string): string {
+  const limpio = String(value || '')
+    .replace(/\bZGRU\w*/gi, ' ')
+    .replace(/\b4G\b/gi, ' ')
+    .replace(/\b9\d+\b/g, ' ')
+    .replace(/\b100\d*\b/g, ' ')
+    .replace(/[|/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return limpio || 'el equipo';
 }
 
-function parseLista(texto: string): string[] {
-  return String(texto || '')
-    .split(/[\n,;]+/)
-    .map((x) => x.trim())
-    .filter(Boolean);
+function textoContactos(lista: ContactoAu[] | undefined, legacyTels?: string[]): string {
+  const base =
+    lista && lista.length
+      ? lista
+      : (legacyTels || []).map((t) => ({ nombre: '', telefono: t }));
+  return base
+    .map((c) => (c.nombre ? `${c.nombre} ${c.telefono}` : c.telefono))
+    .join('\n');
+}
+
+function parseContactos(texto: string): ContactoAu[] {
+  const out: ContactoAu[] = [];
+  const vistos = new Set<string>();
+  for (const linea of String(texto || '').split(/\n+/)) {
+    const raw = linea.trim();
+    if (!raw) continue;
+    const m = raw.match(/^(?:([^0-9+]+?)[\s,:;\-]+)?([+0-9][0-9\s\-.]{6,})$/);
+    let nombre = '';
+    let telRaw = raw;
+    if (m) {
+      nombre = String(m[1] || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 40);
+      telRaw = m[2];
+    }
+    const telefono = telRaw.replace(/[^\d]/g, '');
+    if (telefono.length < 8 || vistos.has(telefono)) continue;
+    vistos.add(telefono);
+    out.push({ nombre, telefono });
+  }
+  return out;
 }
 
 function patchAu(
@@ -102,8 +146,12 @@ function patchAu(
     webhookKey: '',
     telefonosLlamada: [],
     telefonosDm: [],
+    contactosLlamada: [],
+    contactosDm: [],
     margenC: 3,
     duracionSeg: 30,
+    horaDesde: 6,
+    horaHasta: 23,
     ...(grupo.avisoUrgente || {}),
     ...patch,
   };
@@ -148,6 +196,7 @@ export function AvisoUrgentePanel({
     return keys.map((k) => ({
       rowKey: k,
       label: mapaNombres.get(k) || k,
+      labelAudio: nombreParaAudio(mapaNombres.get(k) || k),
     }));
   }, [grupo, mapaNombres]);
 
@@ -174,14 +223,22 @@ export function AvisoUrgentePanel({
   useEffect(() => {
     if (!grupo) return;
     const au = grupo.avisoUrgente || {};
-    const llam = au.telefonosLlamada?.length
-      ? au.telefonosLlamada
-      : au.telefono
-        ? [au.telefono]
-        : [];
-    const dm = au.telefonosDm?.length ? au.telefonosDm : llam;
-    setDemoLlamada(textoLista(llam));
-    setDemoDm(textoLista(dm));
+    setDemoLlamada(
+      textoContactos(
+        au.contactosLlamada,
+        au.telefonosLlamada?.length
+          ? au.telefonosLlamada
+          : au.telefono
+            ? [au.telefono]
+            : []
+      )
+    );
+    setDemoDm(
+      textoContactos(
+        au.contactosDm,
+        au.telefonosDm?.length ? au.telefonosDm : au.telefonosLlamada || []
+      )
+    );
     setDemoSeg(au.duracionSeg ?? 30);
     setDemoRowKey('');
     setDemoMensaje('');
@@ -213,13 +270,14 @@ export function AvisoUrgentePanel({
       toast.error('Seleccione un equipo del grupo');
       return;
     }
-    const numsLlamada = parseLista(demoLlamada);
-    if (!numsLlamada.length) {
-      toast.error('Indique al menos un número para la API de llamadas');
+    const contactosLlamada = parseContactos(demoLlamada);
+    if (!contactosLlamada.length) {
+      toast.error('Indique al menos un contacto (ej. Luis 929467505)');
       return;
     }
     setEnviando(true);
     try {
+      const contactosDm = parseContactos(demoDm);
       const body = await api<{
         data: {
           mensaje?: string;
@@ -233,8 +291,10 @@ export function AvisoUrgentePanel({
           jid: grupo.jid,
           rowKey: demoRowKey,
           mensaje: demoMensaje.trim() || undefined,
-          telefonosLlamada: numsLlamada,
-          telefonosDm: parseLista(demoDm).length ? parseLista(demoDm) : numsLlamada,
+          contactosLlamada,
+          contactosDm: contactosDm.length ? contactosDm : contactosLlamada,
+          telefonosLlamada: contactosLlamada.map((c) => c.telefono),
+          telefonosDm: (contactosDm.length ? contactosDm : contactosLlamada).map((c) => c.telefono),
           duracionSeg: demoSeg,
         }),
       });
@@ -255,15 +315,31 @@ export function AvisoUrgentePanel({
     onGruposChange(grupo.jid, { avisoUrgente: patchAu(grupo, patch) });
   }
 
+  function guardarContactosLlamada(texto: string) {
+    const contactos = parseContactos(texto);
+    actualizarAu({
+      contactosLlamada: contactos,
+      telefonosLlamada: contactos.map((c) => c.telefono),
+      telefono: contactos[0]?.telefono || '',
+    });
+  }
+
+  function guardarContactosDm(texto: string) {
+    const contactos = parseContactos(texto);
+    actualizarAu({
+      contactosDm: contactos,
+      telefonosDm: contactos.map((c) => c.telefono),
+    });
+  }
+
   return (
     <div className="space-y-4">
       <section className="rounded-lg border p-4 space-y-2">
         <h2 className="font-semibold text-red-900">AVISO URGENTE</h2>
         <p className="text-sm text-muted-foreground max-w-3xl">
-          Configura la API de llamadas y los números que reciben el audio y la telemetría por chat
-          directo. En la demo eliges un equipo del grupo: se arma el mensaje con el nombre y el
-          problema (apagado / fuera de rango / cobertura), se dispara la llamada y se envía la
-          gráfica de 12 h (y los datos si está fuera de rango) a los números de WhatsApp.
+          El audio usa nombre limpio del equipo (sin ZGRU ni códigos 9…/100…) y saluda por nombre
+          (Luis, Mario…). Fuera del horario configurado no se llama: se espera a la ventana y se
+          revalida si el evento sigue activo.
         </p>
       </section>
 
@@ -320,36 +396,35 @@ export function AvisoUrgentePanel({
             </label>
             <div className="grid gap-3 md:grid-cols-2">
               <label className="block text-xs">
-                Números para la API de llamadas (uno por línea)
+                Contactos llamada — nombre y número (uno por línea)
                 <textarea
                   className="mt-1 w-full min-h-[88px] rounded-md border bg-background px-2 py-1.5 font-mono text-xs"
-                  placeholder={'929467505\n987654321'}
-                  value={textoLista(
+                  placeholder={'Luis 929467505\nMario 987654321'}
+                  value={textoContactos(
+                    grupo.avisoUrgente?.contactosLlamada,
                     grupo.avisoUrgente?.telefonosLlamada?.length
                       ? grupo.avisoUrgente.telefonosLlamada
                       : grupo.avisoUrgente?.telefono
                         ? [grupo.avisoUrgente.telefono]
                         : []
                   )}
-                  onChange={(e) =>
-                    actualizarAu({
-                      telefonosLlamada: parseLista(e.target.value),
-                      telefono: parseLista(e.target.value)[0] || '',
-                    })
-                  }
+                  onChange={(e) => guardarContactosLlamada(e.target.value)}
                 />
               </label>
               <label className="block text-xs">
-                Números WhatsApp para gráfica / datos 12 h (uno por línea)
+                Contactos WhatsApp DM gráfica/datos (uno por línea)
                 <textarea
                   className="mt-1 w-full min-h-[88px] rounded-md border bg-background px-2 py-1.5 font-mono text-xs"
-                  placeholder={'929467505\n987654321'}
-                  value={textoLista(grupo.avisoUrgente?.telefonosDm || [])}
-                  onChange={(e) => actualizarAu({ telefonosDm: parseLista(e.target.value) })}
+                  placeholder={'Luis 929467505\nMario 987654321'}
+                  value={textoContactos(
+                    grupo.avisoUrgente?.contactosDm,
+                    grupo.avisoUrgente?.telefonosDm
+                  )}
+                  onChange={(e) => guardarContactosDm(e.target.value)}
                 />
               </label>
             </div>
-            <div className="grid gap-2 sm:grid-cols-2 max-w-md">
+            <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-4 max-w-3xl">
               <label className="text-xs">
                 Margen extendido (°C)
                 <Input
@@ -373,11 +448,34 @@ export function AvisoUrgentePanel({
                   onChange={(e) => actualizarAu({ duracionSeg: Number(e.target.value) })}
                 />
               </label>
+              <label className="text-xs">
+                Horario desde (Lima)
+                <Input
+                  type="number"
+                  min={0}
+                  max={23}
+                  className="mt-1"
+                  value={grupo.avisoUrgente?.horaDesde ?? 6}
+                  onChange={(e) => actualizarAu({ horaDesde: Number(e.target.value) })}
+                />
+              </label>
+              <label className="text-xs">
+                Horario hasta (Lima)
+                <Input
+                  type="number"
+                  min={1}
+                  max={24}
+                  className="mt-1"
+                  value={grupo.avisoUrgente?.horaHasta ?? 23}
+                  onChange={(e) => actualizarAu({ horaHasta: Number(e.target.value) })}
+                />
+              </label>
             </div>
             <p className="text-[11px] text-muted-foreground">
-              Automático: tras primer aviso + esperas, si el retorno sigue fuera del rango extendido
-              (bordes ± margen), se llama a la API y se manda la telemetría por DM. Apagado/cobertura
-              también disparan en el seguimiento.
+              Ejemplo audio: «Hola Luis. Evento (APAGADO) DONOFRIO HELADOS S.A. METRO SAN MIGUEL.
+              Revisar de inmediato.» Fuera de {grupo.avisoUrgente?.horaDesde ?? 6}:00–
+              {grupo.avisoUrgente?.horaHasta ?? 23}:00 no se llama; al abrir horario se revalida el
+              seguimiento del equipo.
             </p>
             <Button type="button" disabled={guardando} onClick={() => void guardarConfig()}>
               {guardando ? 'Guardando…' : 'Guardar aviso urgente'}
@@ -390,9 +488,8 @@ export function AvisoUrgentePanel({
         <section className="rounded-lg border border-dashed border-red-300 bg-red-50/30 p-4 space-y-3">
           <h3 className="font-semibold text-sm text-red-900">Demo</h3>
           <p className="text-xs text-muted-foreground">
-            Seleccione un equipo del grupo. El audio nombrará el equipo y el tipo de problema. La
-            gráfica (y datos si es fuera de rango) van al chat directo de los números DM, no solo al
-            grupo.
+            Elija un equipo. El mensaje se arma sin ZGRU ni códigos; cada contacto recibe «Hola
+            Nombre…». La gráfica/datos van por DM.
           </p>
           <label className="block text-xs">
             Equipo del grupo
@@ -402,10 +499,8 @@ export function AvisoUrgentePanel({
               onChange={(e) => {
                 setDemoRowKey(e.target.value);
                 const eq = equiposGrupo.find((x) => x.rowKey === e.target.value);
-                if (eq && !demoMensaje.trim()) {
-                  setDemoMensaje(
-                    `Alerta urgente ZTRACK. Hay un problema en el equipo ${eq.label}. Revisar de inmediato.`
-                  );
+                if (eq) {
+                  setDemoMensaje(`Evento (FUERA DE RANGO) ${eq.labelAudio}. Revisar de inmediato.`);
                 }
               }}
             >
@@ -417,30 +512,40 @@ export function AvisoUrgentePanel({
               ))}
             </select>
           </label>
+          {demoRowKey && (
+            <p className="text-[11px] text-muted-foreground">
+              Nombre en audio:{' '}
+              <span className="font-medium text-foreground">
+                {equiposGrupo.find((x) => x.rowKey === demoRowKey)?.labelAudio || '—'}
+              </span>
+            </p>
+          )}
           <label className="block text-xs">
-            Mensaje para el audio / API (editable)
+            Mensaje base para el audio / API (editable; se antepone «Hola Nombre» por contacto)
             <textarea
               className="mt-1 w-full min-h-[72px] rounded-md border bg-background px-2 py-1.5 text-sm"
               value={demoMensaje}
               onChange={(e) => setDemoMensaje(e.target.value)}
-              placeholder="Si lo deja vacío, se genera con el nombre del equipo y el estado actual."
+              placeholder="Si lo deja vacío, se genera con el estado actual del equipo."
             />
           </label>
           <div className="grid gap-3 md:grid-cols-2">
             <label className="block text-xs">
-              Números llamada (demo)
+              Contactos llamada (demo)
               <textarea
                 className="mt-1 w-full min-h-[72px] rounded-md border bg-background px-2 py-1.5 font-mono text-xs"
                 value={demoLlamada}
                 onChange={(e) => setDemoLlamada(e.target.value)}
+                placeholder={'Luis 929467505'}
               />
             </label>
             <label className="block text-xs">
-              Números WhatsApp DM gráfica/datos
+              Contactos WhatsApp DM
               <textarea
                 className="mt-1 w-full min-h-[72px] rounded-md border bg-background px-2 py-1.5 font-mono text-xs"
                 value={demoDm}
                 onChange={(e) => setDemoDm(e.target.value)}
+                placeholder={'Luis 929467505'}
               />
             </label>
           </div>
@@ -490,8 +595,20 @@ export function AvisoUrgentePanel({
                 {h.grupo || '—'} · {h.kind || '—'} · IMEI {h.imei || '—'} · {h.duracionSeg ?? '—'}s
               </p>
               <p className="mt-1 text-xs whitespace-pre-wrap">{h.mensaje}</p>
+              {(h.mensajes || []).length > 1 && (
+                <ul className="mt-1 text-[11px] text-muted-foreground list-disc pl-4">
+                  {h.mensajes!.slice(1).map((m, i) => (
+                    <li key={i}>{m}</li>
+                  ))}
+                </ul>
+              )}
               <p className="mt-1 text-[11px]">
-                Llamada: {(h.numerosLlamada || []).join(', ') || '—'}
+                Llamada:{' '}
+                {(h.contactosLlamada || [])
+                  .map((c) => (c.nombre ? `${c.nombre} ${c.telefono}` : c.telefono))
+                  .join(', ') ||
+                  (h.numerosLlamada || []).join(', ') ||
+                  '—'}
                 {h.webhookOk ? ' · OK' : ` · error: ${h.webhookError || '—'}`}
               </p>
               <p className="text-[11px]">
