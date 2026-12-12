@@ -20,7 +20,17 @@ import {
 } from './repository.js';
 import { enviarPrueba } from './conversacion.js';
 import { enviarMensajePrueba, estadoWa, listarGruposEnSesion, reiniciarWaClient, startWaClient } from './client.js';
-import { catalogoParaUi, guardarGrupoAlerta, historialDeGrupo, listarGruposGuardados, mezclarGrupos, auditarAlertasGrupo, enviarAlertaGrupoManual } from './gruposAlerta.js';
+import {
+  catalogoParaUi,
+  guardarGrupoAlerta,
+  historialDeGrupo,
+  listarGruposGuardados,
+  mezclarGrupos,
+  auditarAlertasGrupo,
+  enviarAlertaGrupoManual,
+  demoAvisoUrgenteGrupo,
+  historialAvisoUrgenteApi,
+} from './gruposAlerta.js';
 import { guardarNumeroPropio, sincronizarNumeroUsuario } from './cuenta.js';
 import { normalizarTelefono } from './telefono.js';
 import { leerAjustesWa, guardarGapChatSeg, guardarTelefonoDesarrollo, guardarCharlaMin } from './ajustes.js';
@@ -365,18 +375,49 @@ export function createWaRouter({ actorOf }) {
     }
   });
 
+  r.get('/aviso-urgente/historial', async (req, res) => {
+    if (!esSuper(actorOf(req))) return res.status(403).json({ ok: false, error: 'Se requiere superadmin' });
+    res.json({ ok: true, data: historialAvisoUrgenteApi(Number(req.query?.limit) || 80) });
+  });
+
   r.post('/aviso-urgente/demo', async (req, res) => {
     if (!esSuper(actorOf(req))) return res.status(403).json({ ok: false, error: 'Se requiere superadmin' });
     try {
+      const jid = String(req.body?.jid || '').trim();
+      const rowKey = String(req.body?.rowKey || '').trim();
+      if (jid && rowKey) {
+        const data = await demoAvisoUrgenteGrupo({
+          jid,
+          rowKey,
+          mensaje: req.body?.mensaje,
+          telefonosLlamada: req.body?.telefonosLlamada,
+          telefonosDm: req.body?.telefonosDm,
+          duracionSeg: req.body?.duracionSeg,
+        });
+        if (data.webhook && data.webhook.ok === false) {
+          return res.status(502).json({
+            ok: false,
+            error: data.webhook.error || 'El webhook no respondió bien',
+            data,
+          });
+        }
+        return res.json({ ok: true, data });
+      }
+      // Demo simple solo webhook (sin equipo).
       const data = await probarWebhookUrgente({
         webhookUrl: req.body?.webhookUrl,
         webhookKey: req.body?.webhookKey,
         mensaje: req.body?.mensaje,
         telefono: req.body?.telefono,
+        telefonosLlamada: req.body?.telefonosLlamada,
         duracionSeg: req.body?.duracionSeg,
       });
-      if (!data.ok) {
-        return res.status(502).json({ ok: false, error: data.error || 'El webhook no respondió bien', data });
+      if (data.webhook && data.webhook.ok === false) {
+        return res.status(502).json({
+          ok: false,
+          error: data.webhook.error || 'El webhook no respondió bien',
+          data,
+        });
       }
       res.json({ ok: true, data });
     } catch (e) {

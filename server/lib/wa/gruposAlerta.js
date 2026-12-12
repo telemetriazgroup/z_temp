@@ -52,7 +52,9 @@ import {
 import {
   debeAvisarUrgente,
   dispararAvisoUrgente,
+  listarHistorialAvisoUrgente,
   normalizarAvisoUrgente,
+  probarAvisoUrgenteCompleto,
 } from './avisoUrgente.js';
 import { charlaMs, dentroDeVentana, leerAjustesWa } from './ajustes.js';
 import { jidDeTelefono } from './telefono.js';
@@ -2882,4 +2884,75 @@ export async function atenderMencionGrupo({ msg, client, jid }) {
     return;
   }
   await abrirBusqueda(jid, autor, texto, flota, indice);
+}
+
+/**
+ * Demo AVISO URGENTE: elige equipo del grupo, llama por API y manda gráfica/datos por DM.
+ */
+export async function demoAvisoUrgenteGrupo({
+  jid,
+  rowKey,
+  mensaje = null,
+  telefonosLlamada = null,
+  telefonosDm = null,
+  duracionSeg = null,
+} = {}) {
+  const cfg = configDeGrupo(jid);
+  if (!cfg || cfg.activo !== true) {
+    const error = new Error('Elija un grupo de WhatsApp con alertas activas y guardado.');
+    error.status = 400;
+    throw error;
+  }
+  const clave = String(rowKey || '').trim();
+  if (!clave) {
+    const error = new Error('Seleccione un equipo del grupo.');
+    error.status = 400;
+    throw error;
+  }
+  const enGrupo =
+    (cfg.rowKeys || []).includes(clave) || (cfg.alertasAutomaticas || []).includes(clave);
+  if (!enGrupo) {
+    const error = new Error('Ese equipo no está en el grupo seleccionado.');
+    error.status = 400;
+    throw error;
+  }
+  const flota = await loadCurrentDispositivos().catch(() => []);
+  const porClave = new Map(flota.map((d) => [deviceRowKey(d), d]));
+  const porImei = new Map(flota.filter((d) => d?.imei).map((d) => [String(d.imei), d]));
+  const dispositivo = dispositivoGuardado(porClave, porImei, clave);
+  if (!dispositivo) {
+    const error = new Error('No hay telemetría actual de ese equipo en flota.');
+    error.status = 404;
+    throw error;
+  }
+  const indice = indiceNombres();
+  const now = new Date();
+  const condicion = condicionDe(dispositivo, now, indice);
+  const kind = condicion?.kind || 'fuera_rango';
+  const equipo = equipoParaGrafica(dispositivo, indice);
+  const nombre = nombreVisible(equipo.nombre);
+  const caja = cajaDe(dispositivo);
+  const horas = condicion?.since ? horasEntre(condicion.since, now) : null;
+  const au = normalizarAvisoUrgente(cfg.avisoUrgente);
+  return probarAvisoUrgenteCompleto({
+    au,
+    mensaje,
+    telefonosLlamada,
+    telefonosDm,
+    duracionSeg,
+    equipo,
+    nombre,
+    kind,
+    horas,
+    caja,
+    grupoNombre: cfg.nombre || '',
+    jid: cfg.jid,
+    imei: dispositivo.imei || null,
+    rowKey: clave,
+    codigo: dispositivo.codigo || null,
+  });
+}
+
+export function historialAvisoUrgenteApi(limit = 80) {
+  return listarHistorialAvisoUrgente({ limit });
 }

@@ -1,15 +1,29 @@
 /**
  * Aviso urgente tras primer alerta + esperas:
- * - Webhook (llamada) con mensaje + número + duración
- * - DM WhatsApp al contacto (gráfica; + datos si fuera de rango)
+ * - Webhook (llamada) a uno o varios números
+ * - DM WhatsApp con gráfica 12 h (+ datos si fuera de rango)
+ * - Historial de envíos a la API
  */
 import { distanciaAlBorde, horaLimaCorta } from './asistenteLogica.js';
 import { normalizarTelefono, jidDeTelefono } from './telefono.js';
 import { encolarTexto } from './outbox.js';
 import { graficaHoras, imagenDatosRelevantes } from './consultaEquipo.js';
+import { readJson, writeJson, uid } from '../store.js';
 
 export const MARGEN_URGENTE_DEFAULT_C = 3;
 export const DURACION_LLAMADA_DEFAULT_SEG = 30;
+const HIST_FILE = 'aviso_urgente_historial.json';
+const HIST_MAX = 200;
+
+function listaTelefonos(valor, fallback = []) {
+  const crudo = Array.isArray(valor) ? valor : valor != null && valor !== '' ? [valor] : fallback;
+  const out = [];
+  for (const item of crudo) {
+    const n = normalizarTelefono(item);
+    if (n && n.length >= 8 && !out.includes(n)) out.push(n);
+  }
+  return out;
+}
 
 export function normalizarAvisoUrgente(raw = {}, previo = {}) {
   const base = previo && typeof previo === 'object' ? previo : {};
@@ -18,12 +32,23 @@ export function normalizarAvisoUrgente(raw = {}, previo = {}) {
   const duracion = Number(src.duracionSeg ?? base.duracionSeg ?? DURACION_LLAMADA_DEFAULT_SEG);
   const url = String(src.webhookUrl ?? base.webhookUrl ?? '').trim();
   const key = String(src.webhookKey ?? base.webhookKey ?? '').trim();
-  const telefono = normalizarTelefono(src.telefono ?? base.telefono ?? '');
+  const legacyTel = normalizarTelefono(src.telefono ?? base.telefono ?? '');
+  const telefonosLlamada = listaTelefonos(
+    src.telefonosLlamada ?? base.telefonosLlamada,
+    legacyTel ? [legacyTel] : []
+  );
+  const telefonosDm = listaTelefonos(
+    src.telefonosDm ?? base.telefonosDm,
+    legacyTel ? [legacyTel] : telefonosLlamada
+  );
   return {
     activo: src.activo === true || (src.activo == null && base.activo === true),
     webhookUrl: url,
     webhookKey: key,
-    telefono,
+    /** @deprecated usar telefonosLlamada / telefonosDm */
+    telefono: telefonosLlamada[0] || telefonosDm[0] || '',
+    telefonosLlamada,
+    telefonosDm,
     margenC: Number.isFinite(margen) ? Math.min(20, Math.max(0, margen)) : MARGEN_URGENTE_DEFAULT_C,
     duracionSeg: Number.isFinite(duracion)
       ? Math.min(120, Math.max(10, Math.round(duracion)))
@@ -31,7 +56,6 @@ export function normalizarAvisoUrgente(raw = {}, previo = {}) {
   };
 }
 
-/** Rango normal ensanchado: min−N … max+N. Fuera de eso = desviación grave. */
 export function rangoUrgente(min, max, margenC = MARGEN_URGENTE_DEFAULT_C) {
   const bajo = Number(min);
   const alto = Number(max);
@@ -62,6 +86,12 @@ export function numeroParaWebhook(telefono) {
   return n;
 }
 
+export function numerosParaWebhook(lista) {
+  return listaTelefonos(lista)
+    .map(numeroParaWebhook)
+    .filter(Boolean);
+}
+
 export function mensajeUrgenteWebhook({
   nombre,
   kind,
@@ -76,28 +106,28 @@ export function mensajeUrgenteWebhook({
     Number.isFinite(Number(horas)) ? `${Math.round(Number(horas) * 10) / 10} horas` : 'varias horas';
   const equipo = String(nombre || 'equipo').trim();
   if (kind === 'apagado') {
-    return `Alerta urgente ZTRACK. El equipo ${equipo} sigue APAGADO tras el seguimiento en el grupo ${grupo || 'WhatsApp'}. Lleva ${horasTxt}. Revisar de inmediato.`;
+    return `Alerta urgente ZTRACK. Hay un problema de apagado en el equipo ${equipo}. Sigue APAGADO. Lleva ${horasTxt}. Revisar de inmediato. Grupo ${grupo || 'WhatsApp'}.`;
   }
   if (kind === 'fuera_linea') {
-    return `Alerta urgente ZTRACK. El equipo ${equipo} sigue sin cobertura tras el seguimiento en ${grupo || 'WhatsApp'}. Lleva ${horasTxt}. Revisar de inmediato.`;
+    return `Alerta urgente ZTRACK. Hay un problema de cobertura en el equipo ${equipo}. Sigue sin cobertura. Lleva ${horasTxt}. Revisar de inmediato. Grupo ${grupo || 'WhatsApp'}.`;
   }
-  const ret = Number.isFinite(Number(retorno)) ? `${Number(retorno).toFixed(1)} °C` : 'sin dato';
-  const dist = Number.isFinite(Number(distancia)) ? `${Number(distancia).toFixed(1)} °C del borde` : 'lejos del rango';
-  const setTxt = Number.isFinite(Number(set)) ? `set ${Number(set).toFixed(1)} °C` : '';
-  const sup = Number.isFinite(Number(suministro)) ? `suministro ${Number(suministro).toFixed(1)} °C` : '';
+  const ret = Number.isFinite(Number(retorno)) ? `${Number(retorno).toFixed(1)} grados` : 'sin dato';
+  const dist = Number.isFinite(Number(distancia)) ? `${Number(distancia).toFixed(1)} grados del borde` : 'lejos del rango';
+  const setTxt = Number.isFinite(Number(set)) ? `set ${Number(set).toFixed(1)}` : '';
   return [
-    `Alerta urgente ZTRACK. El equipo ${equipo} sigue fuera de rango tras esperas y seguimiento.`,
-    `Lleva ${horasTxt}. Retorno ${ret}${setTxt ? `, ${setTxt}` : ''}${sup ? `, ${sup}` : ''}. Está a ${dist}.`,
+    `Alerta urgente ZTRACK. Hay un problema de fuera de rango en el equipo ${equipo}.`,
+    `Lleva ${horasTxt}. Retorno ${ret}${setTxt ? `, ${setTxt}` : ''}. Está a ${dist}.`,
     `Grupo ${grupo || 'WhatsApp'}. Revisar de inmediato.`,
   ].join(' ');
 }
 
-/**
- * ¿Corresponde aviso urgente en este seguimiento?
- * - Ya hubo primer aviso (caso abierto).
- * - Se va a reenviar (texto/gráfica) tras esperas (≥1 espera hecha) o es apagado/cobertura.
- * - Fuera de rango: retorno fuera del rango extendido (normal ± margen).
- */
+export function etiquetaKind(kind) {
+  if (kind === 'apagado') return 'APAGADO';
+  if (kind === 'fuera_linea') return 'sin cobertura';
+  if (kind === 'fuera_rango') return 'fuera de rango';
+  return kind || 'alerta';
+}
+
 export function debeAvisarUrgente({
   cfg,
   kind,
@@ -112,11 +142,10 @@ export function debeAvisarUrgente({
   if (decisionAccion !== 'texto' && decisionAccion !== 'grafica') {
     return { si: false, motivo: 'no es un seguimiento de envío' };
   }
-  if (!au.webhookUrl && !au.telefono) {
-    return { si: false, motivo: 'falta webhook o teléfono' };
+  if (!au.webhookUrl && !au.telefonosDm.length && !au.telefonosLlamada.length) {
+    return { si: false, motivo: 'falta webhook o teléfonos' };
   }
   if (kind === 'apagado' || kind === 'fuera_linea') {
-    // Sin banda de temperatura: el próximo seguimiento tras el primer aviso ya es persistencia grave.
     return { si: true, motivo: `${kind} persiste en seguimiento`, au };
   }
   if (kind !== 'fuera_rango') return { si: false, motivo: 'tipo no aplica' };
@@ -127,8 +156,8 @@ export function debeAvisarUrgente({
     return { si: false, motivo: 'sin banda de temperatura' };
   }
   const grave = fueraDeRangoUrgente(caja.ret, caja.min, caja.max, au.margenC);
+  const banda = rangoUrgente(caja.min, caja.max, au.margenC);
   if (!grave) {
-    const banda = rangoUrgente(caja.min, caja.max, au.margenC);
     return {
       si: false,
       motivo: `dentro del rango extendido ${banda.min}…${banda.max} °C (no grave)`,
@@ -136,7 +165,6 @@ export function debeAvisarUrgente({
       banda,
     };
   }
-  const banda = rangoUrgente(caja.min, caja.max, au.margenC);
   const dist = distanciaAlBorde(caja.ret, banda.min, banda.max);
   return {
     si: true,
@@ -173,77 +201,61 @@ export async function postWebhook(au, body) {
   }
 }
 
-/** Prueba manual desde la UI: mensaje, número y duración libres. */
-export async function probarWebhookUrgente({
-  webhookUrl,
-  webhookKey,
-  mensaje,
-  telefono,
-  duracionSeg,
-} = {}) {
-  const au = normalizarAvisoUrgente({
-    activo: true,
-    webhookUrl,
-    webhookKey,
-    telefono,
-    duracionSeg,
-  });
-  if (!au.webhookUrl) {
-    const error = new Error('Indique la URL del webhook.');
-    error.status = 400;
-    throw error;
-  }
-  const texto = String(mensaje || '').trim();
-  if (texto.length < 3) {
-    const error = new Error('Escriba un mensaje de al menos 3 caracteres.');
-    error.status = 400;
-    throw error;
-  }
-  const numero = numeroParaWebhook(au.telefono || telefono);
-  if (!numero) {
-    const error = new Error('Indique un número válido para la prueba.');
-    error.status = 400;
-    throw error;
-  }
-  const payload = {
-    mensaje: texto,
-    numeros: [numero],
-    duracion_seg: au.duracionSeg,
-    meta: { demo: true, at: new Date().toISOString() },
-  };
-  const result = await postWebhook(au, payload);
-  return { ...result, payload };
+export function listarHistorialAvisoUrgente({ limit = 80 } = {}) {
+  const raw = readJson(HIST_FILE, { items: [] });
+  const items = Array.isArray(raw.items) ? raw.items : [];
+  return items.slice(0, Math.min(Math.max(Number(limit) || 80, 10), HIST_MAX));
 }
 
-async function enviarDmUrgente({ au, equipo, kind, nombre, relato }) {
-  const jid = jidDeTelefono(au.telefono);
-  if (!jid) return { ok: false, error: 'teléfono inválido' };
+export function registrarHistorialAvisoUrgente(entrada) {
+  const raw = readJson(HIST_FILE, { items: [] });
+  const items = Array.isArray(raw.items) ? raw.items : [];
+  const fila = {
+    id: uid('urg'),
+    at: new Date().toISOString(),
+    ...entrada,
+  };
+  items.unshift(fila);
+  writeJson(HIST_FILE, { items: items.slice(0, HIST_MAX) });
+  return fila;
+}
+
+async function enviarDmANumeros({ telefonos, equipo, kind, nombre, relato }) {
+  const lista = listaTelefonos(telefonos);
+  if (!lista.length) return { ok: false, error: 'sin teléfonos DM', enviados: [] };
   const grafica = await graficaHoras(equipo, 12, {
     titulo: '12 h urgentes',
     episodio: null,
   }).catch(() => null);
-  if (!grafica?.media) return { ok: false, error: 'sin gráfica' };
+  if (!grafica?.media) return { ok: false, error: 'sin gráfica', enviados: [] };
   const cabeza = `*AVISO URGENTE*\n*${nombre}*\n${relato}`;
-  encolarTexto(jid, cabeza, {
-    esAlerta: true,
-    telefono: jid,
-    tipo: 'aviso_urgente_dm',
-    media: grafica.media,
-    clave: `urgente|${equipo.imei || nombre}|grafica|${Date.now()}`,
-  });
+  const enviados = [];
+  let tabla = null;
   if (kind === 'fuera_rango') {
-    const tabla = await imagenDatosRelevantes(equipo).catch(() => null);
+    tabla = await imagenDatosRelevantes(equipo).catch(() => null);
+  }
+  for (const tel of lista) {
+    const jid = jidDeTelefono(tel);
+    if (!jid) continue;
+    encolarTexto(jid, cabeza, {
+      esAlerta: true,
+      telefono: jid,
+      tipo: 'aviso_urgente_dm',
+      media: grafica.media,
+      clave: `urgente|${equipo.imei || nombre}|grafica|${tel}|${Date.now()}`,
+    });
     if (tabla?.media) {
       encolarTexto(jid, tabla.texto || `Datos del equipo *${nombre}*.`, {
         esAlerta: true,
         telefono: jid,
         tipo: 'aviso_urgente_dm',
         media: tabla.media,
-        clave: `urgente|${equipo.imei || nombre}|tabla|${Date.now()}`,
+        clave: `urgente|${equipo.imei || nombre}|tabla|${tel}|${Date.now()}`,
       });
     }
+    enviados.push(tel);
   }
-  return { ok: true, jid };
+  return { ok: enviados.length > 0, enviados, error: enviados.length ? null : 'ningún DM encolado' };
 }
 
 /**
@@ -259,6 +271,7 @@ export async function dispararAvisoUrgente({
   caja,
   evalUrgente,
   anotarDecision,
+  origen = 'automatico',
 } = {}) {
   const au = evalUrgente?.au || normalizarAvisoUrgente(cfg?.avisoUrgente);
   const mensaje = mensajeUrgenteWebhook({
@@ -271,10 +284,10 @@ export async function dispararAvisoUrgente({
     distancia: evalUrgente?.distanciaUrgente ?? caja?.distancia,
     grupo: cfg?.nombre || '',
   });
-  const numero = numeroParaWebhook(au.telefono);
+  const numeros = numerosParaWebhook(au.telefonosLlamada);
   const payload = {
     mensaje,
-    numeros: numero ? [numero] : [],
+    numeros,
     duracion_seg: au.duracionSeg,
     meta: {
       imei: dispositivo?.imei || null,
@@ -283,33 +296,54 @@ export async function dispararAvisoUrgente({
       grupo: cfg?.nombre || null,
       margen_c: au.margenC,
       banda_urgente: evalUrgente?.banda || null,
+      origen,
       at: new Date().toISOString(),
     },
   };
-  const webhook = await postWebhook(au, payload);
-  const dm = au.telefono
-    ? await enviarDmUrgente({
-        au,
-        equipo,
-        kind,
-        nombre,
-        relato: [
-          kind === 'fuera_rango'
-            ? 'Sigue *fuera de rango* tras esperas; desviación grave respecto al rango extendido.'
-            : kind === 'apagado'
-              ? 'Sigue *APAGADO* tras el seguimiento.'
-              : 'Sigue sin cobertura tras el seguimiento.',
-          Number.isFinite(Number(horas)) ? `Duración aprox. ${Math.round(Number(horas) * 10) / 10} h.` : '',
-          caja?.ret != null ? `Retorno ${caja.ret.toFixed(1)} °C.` : '',
-          evalUrgente?.banda
-            ? `Umbral grave ${evalUrgente.banda.min}…${evalUrgente.banda.max} °C (margen ${au.margenC} °C).`
-            : '',
-          `Grupo: ${cfg?.nombre || '—'}.`,
-        ]
-          .filter(Boolean)
-          .join(' '),
-      })
-    : { ok: false, error: 'sin teléfono' };
+  const webhook = numeros.length
+    ? await postWebhook(au, payload)
+    : { ok: false, error: 'sin números de llamada' };
+  const relatoDm = [
+    `Hay un problema de *${etiquetaKind(kind)}* en el equipo *${nombre}*.`,
+    kind === 'fuera_rango'
+      ? 'Sigue fuera de rango tras esperas; desviación grave respecto al rango extendido.'
+      : kind === 'apagado'
+        ? 'Sigue *APAGADO* tras el seguimiento.'
+        : 'Sigue sin cobertura tras el seguimiento.',
+    Number.isFinite(Number(horas)) ? `Duración aprox. ${Math.round(Number(horas) * 10) / 10} h.` : '',
+    caja?.ret != null ? `Retorno ${caja.ret.toFixed(1)} °C.` : '',
+    evalUrgente?.banda
+      ? `Umbral grave ${evalUrgente.banda.min}…${evalUrgente.banda.max} °C (margen ${au.margenC} °C).`
+      : '',
+    `Grupo: ${cfg?.nombre || '—'}.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const dm = await enviarDmANumeros({
+    telefonos: au.telefonosDm,
+    equipo,
+    kind,
+    nombre,
+    relato: relatoDm,
+  });
+
+  const hist = registrarHistorialAvisoUrgente({
+    origen,
+    jid: cfg?.jid || null,
+    grupo: cfg?.nombre || null,
+    rowKey: null,
+    imei: dispositivo?.imei || null,
+    nombre,
+    kind,
+    mensaje,
+    numerosLlamada: numeros,
+    numerosDm: dm.enviados || [],
+    duracionSeg: au.duracionSeg,
+    webhookOk: webhook.ok === true,
+    webhookError: webhook.ok ? null : webhook.error || null,
+    dmOk: dm.ok === true,
+    dmError: dm.ok ? null : dm.error || null,
+  });
 
   if (typeof anotarDecision === 'function') {
     void anotarDecision({
@@ -318,13 +352,141 @@ export async function dispararAvisoUrgente({
       texto: [
         `${horaLimaCorta()} aviso_urgente.`,
         evalUrgente?.motivo || 'situacion grave',
-        webhook.ok ? 'Webhook OK.' : `Webhook falló: ${webhook.error}.`,
-        dm.ok ? `DM a ${au.telefono}.` : `DM: ${dm.error}.`,
-        mensaje.slice(0, 180),
+        webhook.ok ? `Webhook OK → ${numeros.join(', ') || '—'}.` : `Webhook falló: ${webhook.error}.`,
+        dm.ok ? `DM a ${(dm.enviados || []).join(', ')}.` : `DM: ${dm.error}.`,
+        mensaje.slice(0, 160),
       ]
         .filter(Boolean)
         .join(' '),
     });
   }
-  return { webhook, dm, payload, mensaje };
+  return { webhook, dm, payload, mensaje, historialId: hist.id };
+}
+
+/**
+ * Demo / prueba manual con equipo, mensaje de audio y DMs de telemetría.
+ */
+export async function probarAvisoUrgenteCompleto({
+  au: auRaw,
+  mensaje = null,
+  telefonosLlamada = null,
+  telefonosDm = null,
+  duracionSeg = null,
+  equipo,
+  nombre,
+  kind,
+  horas = null,
+  caja = null,
+  grupoNombre = '',
+  jid = null,
+  imei = null,
+  rowKey = null,
+  codigo = null,
+} = {}) {
+  const au = normalizarAvisoUrgente({
+    ...auRaw,
+    telefonosLlamada: telefonosLlamada ?? auRaw?.telefonosLlamada,
+    telefonosDm: telefonosDm ?? auRaw?.telefonosDm,
+    duracionSeg: duracionSeg ?? auRaw?.duracionSeg,
+  });
+  if (!au.webhookUrl) {
+    const error = new Error('Indique la URL del webhook.');
+    error.status = 400;
+    throw error;
+  }
+  const kindOk = kind || 'fuera_rango';
+  const mensajeFinal =
+    String(mensaje || '').trim() ||
+    mensajeUrgenteWebhook({
+      nombre,
+      kind: kindOk,
+      horas,
+      retorno: caja?.ret,
+      suministro: caja?.sup,
+      set: caja?.set,
+      distancia: caja?.distancia,
+      grupo: grupoNombre,
+    });
+  if (mensajeFinal.length < 3) {
+    const error = new Error('Escriba un mensaje para la llamada.');
+    error.status = 400;
+    throw error;
+  }
+  const numeros = numerosParaWebhook(au.telefonosLlamada);
+  if (!numeros.length) {
+    const error = new Error('Indique al menos un número para la API de llamadas.');
+    error.status = 400;
+    throw error;
+  }
+  const payload = {
+    mensaje: mensajeFinal,
+    numeros,
+    duracion_seg: au.duracionSeg,
+    meta: {
+      demo: true,
+      imei,
+      rowKey,
+      codigo,
+      nombre,
+      kind: kindOk,
+      grupo: grupoNombre,
+      at: new Date().toISOString(),
+    },
+  };
+  const webhook = await postWebhook(au, payload);
+  const relatoDm = [
+    `Hay un problema de *${etiquetaKind(kindOk)}* en el equipo *${nombre}*.`,
+    'Le enviamos la telemetría de las últimas 12 horas por este chat.',
+    caja?.ret != null ? `Retorno ${caja.ret.toFixed(1)} °C.` : '',
+    caja?.set != null ? `Set ${caja.set.toFixed(1)} °C.` : '',
+    `Grupo: ${grupoNombre || '—'}.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const dm = await enviarDmANumeros({
+    telefonos: au.telefonosDm.length ? au.telefonosDm : au.telefonosLlamada,
+    equipo,
+    kind: kindOk,
+    nombre,
+    relato: relatoDm,
+  });
+  const hist = registrarHistorialAvisoUrgente({
+    origen: 'demo',
+    jid,
+    grupo: grupoNombre,
+    rowKey,
+    imei,
+    codigo,
+    nombre,
+    kind: kindOk,
+    mensaje: mensajeFinal,
+    numerosLlamada: numeros,
+    numerosDm: dm.enviados || [],
+    duracionSeg: au.duracionSeg,
+    webhookOk: webhook.ok === true,
+    webhookError: webhook.ok ? null : webhook.error || null,
+    dmOk: dm.ok === true,
+    dmError: dm.ok ? null : dm.error || null,
+  });
+  return { webhook, dm, payload, mensaje: mensajeFinal, historialId: hist.id, historial: hist };
+}
+
+/** @deprecated usar probarAvisoUrgenteCompleto */
+export async function probarWebhookUrgente(opts = {}) {
+  const au = normalizarAvisoUrgente({
+    webhookUrl: opts.webhookUrl,
+    webhookKey: opts.webhookKey,
+    telefonosLlamada: opts.telefono ? [opts.telefono] : opts.telefonosLlamada,
+    duracionSeg: opts.duracionSeg,
+  });
+  return probarAvisoUrgenteCompleto({
+    au,
+    mensaje: opts.mensaje,
+    telefonosLlamada: opts.telefono ? [opts.telefono] : opts.telefonosLlamada,
+    telefonosDm: [],
+    duracionSeg: opts.duracionSeg,
+    equipo: { imei: 'demo' },
+    nombre: 'DEMO',
+    kind: 'fuera_rango',
+  });
 }
