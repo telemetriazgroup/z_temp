@@ -40,6 +40,7 @@ import {
   puedeIncidenteDeEquipo,
 } from './incidentes.js';
 import { escalarSeguimiento, suspenderSeguimiento } from './seguimientoAlerta.js';
+import { listarDecisionesHistorial } from './decisionesHistorial.js';
 
 function esSuper(actor) {
   return actor?.superUser === true || actor?.category === 'superadmin';
@@ -346,6 +347,21 @@ export function createWaRouter({ actorOf }) {
     if (!esSuper(actorOf(req))) return res.status(403).json({ ok: false, error: 'Se requiere superadmin' });
     const data = await auditarAlertasGrupo();
     res.json({ ok: true, data });
+  });
+
+  r.get('/decisiones-historial', async (req, res) => {
+    if (!esSuper(actorOf(req))) return res.status(403).json({ ok: false, error: 'Se requiere superadmin' });
+    try {
+      const data = await listarDecisionesHistorial({
+        q: String(req.query?.q || ''),
+        estado: String(req.query?.estado || 'todos'),
+        limit: Number(req.query?.limit) || 80,
+        rowKey: req.query?.rowKey ? String(req.query.rowKey) : null,
+      });
+      res.json({ ok: true, data });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message });
+    }
   });
 
   r.post('/alertas-auditoria/enviar', async (req, res) => {

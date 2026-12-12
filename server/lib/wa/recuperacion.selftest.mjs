@@ -5,7 +5,11 @@ import {
   enRangoTemperaturaAlertaFromDispositivo,
   rowEnRangoTemperaturaParaAlerta,
 } from '../historicalTelemetry.js';
-import { textoRecuperacionGrupo } from './cobertura.js';
+import {
+  leyendaVueltaCombinada,
+  textoRecuperacionGrupo,
+  textoRecuperacionGrupoCombinado,
+} from './cobertura.js';
 
 assert.equal(temperaturaCajaValida(693.9), null);
 assert.equal(temperaturaCajaValida(120.1), null);
@@ -81,5 +85,32 @@ const cobertura = textoRecuperacionGrupo({
 });
 assert.match(cobertura, /Ya volvió la cobertura/);
 assert.match(cobertura, /3\.2 h/);
+
+assert.equal(leyendaVueltaCombinada(['fuera_rango', 'fuera_linea']), 'EQUIPO VOLVIO A RANGO Y COBERTURA');
+assert.equal(leyendaVueltaCombinada(['fuera_rango']), 'EQUIPO VOLVIO A RANGO');
+
+const combo = textoRecuperacionGrupoCombinado(
+  [
+    {
+      kind: 'fuera_rango',
+      horas: 16.8,
+      desde: '11/12 02:53',
+      hasta: '11/12 19:43',
+    },
+    {
+      kind: 'fuera_linea',
+      horas: 16.7,
+      desde: '11/12 03:00',
+      hasta: '11/12 19:43',
+    },
+  ],
+  { ahora: 'conexión ONLINE · retorno -15.0 °C', agradecio: true }
+);
+assert.match(combo, /volvió a rango/i);
+assert.match(combo, /cobertura/i);
+assert.match(combo, /16\.8 h/);
+assert.match(combo, /16\.7 h/);
+assert.match(combo, /Gracias por el apoyo/);
+assert.equal(combo.includes('Ya volvió a rango.\n'), false);
 
 console.log('recuperacion-ok');

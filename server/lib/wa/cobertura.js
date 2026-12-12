@@ -56,6 +56,20 @@ export function leyendaVuelta(kind) {
   return null;
 }
 
+/**
+ * Una sola leyenda cuando el mismo equipo cierra varios eventos a la vez
+ * (evita spam de dos gráficas idénticas: rango + cobertura).
+ */
+export function leyendaVueltaCombinada(kinds = []) {
+  const set = new Set((kinds || []).map(String).filter(Boolean));
+  if (!set.size) return null;
+  if (set.size === 1) return leyendaVuelta([...set][0]);
+  if (set.has('fuera_rango') && set.has('fuera_linea')) return 'EQUIPO VOLVIO A RANGO Y COBERTURA';
+  if (set.has('fuera_rango') && set.has('apagado')) return 'EQUIPO VOLVIO A RANGO Y ENCENDIO';
+  if (set.has('fuera_linea') && set.has('apagado')) return 'EQUIPO VOLVIO A COBERTURA Y ENCENDIO';
+  return 'EQUIPO RECUPERADO';
+}
+
 /** Texto del aviso de cierre: qué pasó, cuánto duró y cómo está ahora. */
 export function textoRecuperacionGrupo({ kind, horas, desde, hasta, ahora, agradecio = false }) {
   const [vuelta, situacion] = fraseVuelta(kind);
@@ -65,6 +79,47 @@ export function textoRecuperacionGrupo({ kind, horas, desde, hasta, ahora, agrad
   const estado = String(ahora || '').trim();
   const gracias = agradecio ? 'Gracias por el apoyo.' : '';
   return [vuelta, duracion, estado ? `Ahora: ${estado}.` : '', gracias].filter(Boolean).join('\n');
+}
+
+const ORDEN_VUELTA = ['fuera_rango', 'apagado', 'fuera_linea'];
+
+/**
+ * Un solo relato cuando hay varias recuperaciones del mismo equipo
+ * (p. ej. volvió a rango y a cobertura en el mismo instante).
+ */
+export function textoRecuperacionGrupoCombinado(items = [], { ahora = '', agradecio = false } = {}) {
+  const lista = (Array.isArray(items) ? items : [])
+    .filter((it) => it && it.kind)
+    .slice()
+    .sort(
+      (a, b) =>
+        ORDEN_VUELTA.indexOf(a.kind) - ORDEN_VUELTA.indexOf(b.kind) ||
+        String(a.kind).localeCompare(String(b.kind))
+    );
+  if (!lista.length) return '';
+  if (lista.length === 1) {
+    return textoRecuperacionGrupo({ ...lista[0], ahora, agradecio });
+  }
+  const titulares = [];
+  if (lista.some((it) => it.kind === 'fuera_rango')) titulares.push('Ya volvió a rango');
+  if (lista.some((it) => it.kind === 'apagado')) titulares.push('ya encendió');
+  if (lista.some((it) => it.kind === 'fuera_linea')) titulares.push('ya volvió la cobertura');
+  const cabeza =
+    titulares.length === 2
+      ? `${titulares[0]} y ${titulares[1]}.`
+      : `${titulares.slice(0, -1).join(', ')} y ${titulares[titulares.length - 1]}.`;
+  const lineas = [cabeza.charAt(0).toUpperCase() + cabeza.slice(1)];
+  for (const it of lista) {
+    const [, situacion] = fraseVuelta(it.kind);
+    const duracion = Number.isFinite(Number(it.horas))
+      ? `Estuvo en ${situacion} ${horasTexto(it.horas)}, desde ${it.desde || 'sin marca'} hasta ${it.hasta || 'ahora'}.`
+      : `Estuvo en ${situacion}. No hay marca del inicio.`;
+    lineas.push(duracion);
+  }
+  const estado = String(ahora || '').trim();
+  if (estado) lineas.push(`Ahora: ${estado}.`);
+  if (agradecio) lineas.push('Gracias por el apoyo.');
+  return lineas.join('\n');
 }
 
 /**

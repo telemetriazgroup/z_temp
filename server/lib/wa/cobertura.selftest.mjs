@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import { decisionDeAlerta, leyendaVuelta, marcaCobertura, referenciaCobertura } from './cobertura.js';
+import {
+  decisionDeAlerta,
+  leyendaVuelta,
+  leyendaVueltaCombinada,
+  marcaCobertura,
+  referenciaCobertura,
+} from './cobertura.js';
 import { textoCoberturaInestable } from './cobertura.js';
 
 const ahora = new Date('2026-11-27T16:39:00.000Z');
@@ -44,6 +50,8 @@ assert.equal(normal.motivo.includes('Sin condición'), true);
 assert.equal(leyendaVuelta('fuera_rango'), 'EQUIPO VOLVIO A RANGO');
 assert.equal(leyendaVuelta('fuera_linea'), 'EQUIPO VOLVIO A COBERTURA');
 assert.equal(leyendaVuelta('apagado'), null);
+assert.equal(leyendaVueltaCombinada(['fuera_rango', 'fuera_linea']), 'EQUIPO VOLVIO A RANGO Y COBERTURA');
+assert.equal(leyendaVueltaCombinada(['apagado', 'fuera_rango']), 'EQUIPO VOLVIO A RANGO Y ENCENDIO');
 
 const aviso = new Date('2026-12-02T10:10:00-05:00');
 const cobertura = referenciaCobertura({

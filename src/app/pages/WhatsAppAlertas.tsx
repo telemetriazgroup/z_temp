@@ -11,6 +11,7 @@ import { Input } from '../components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { digitosTelefono, formatoTelefono, imagenGuiaAsistente } from '../modules/wa/guiaAsistente';
 import { AuditoriaAlertasGrupo } from './AuditoriaAlertasGrupo';
+import { HistorialDecisionesGrupo } from './HistorialDecisionesGrupo';
 
 const BASE = import.meta.env.VITE_CORREO_API_BASE ?? '/reefer/api/correo';
 
@@ -361,6 +362,7 @@ export default function WhatsAppAlertas() {
         <TabsList>
           <TabsTrigger value="configuracion">Configuración</TabsTrigger>
           <TabsTrigger value="auditoria">Alertas del grupo</TabsTrigger>
+          <TabsTrigger value="trazabilidad">Trazabilidad</TabsTrigger>
           <TabsTrigger value="historial">Historial</TabsTrigger>
         </TabsList>
 
@@ -996,6 +998,10 @@ export default function WhatsAppAlertas() {
 
         <TabsContent value="auditoria" className="space-y-4">
           <AuditoriaAlertasGrupo />
+        </TabsContent>
+
+        <TabsContent value="trazabilidad" className="space-y-4">
+          <HistorialDecisionesGrupo />
         </TabsContent>
 
         <TabsContent value="historial">

@@ -39,7 +39,16 @@ import {
   tocaRevisar,
 } from './asistenteLogica.js';
 import { horaConversada, relatoParaGrupo } from './analisisChat.js';
-import { decisionDeAlerta, horasTexto, leyendaVuelta, marcaCobertura, referenciaCobertura, textoCoberturaInestable, textoRecuperacionGrupo } from './cobertura.js';
+import {
+  decisionDeAlerta,
+  horasTexto,
+  leyendaVueltaCombinada,
+  marcaCobertura,
+  referenciaCobertura,
+  textoCoberturaInestable,
+  textoRecuperacionGrupo,
+  textoRecuperacionGrupoCombinado,
+} from './cobertura.js';
 import { charlaMs, dentroDeVentana, leerAjustesWa } from './ajustes.js';
 import { jidDeTelefono } from './telefono.js';
 import { encolarTexto, ultimaOmision } from './outbox.js';
@@ -1135,7 +1144,16 @@ async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kin
     imei: dispositivo.imei,
     codigo: dispositivo.codigo,
     nombre,
-    texto: `Alerta automática de grupo (${Math.round(Number(horas) * 10) / 10} h). ${tituloEvento(kind)}. ${extra}`.trim(),
+    texto: [
+      `Alerta automática de grupo (${Math.round(Number(horas) * 10) / 10} h). ${tituloEvento(kind)}.`,
+      extra,
+      criterioDe(kind),
+      caja.ret != null ? `Retorno ${caja.ret.toFixed(1)} °C` : null,
+      caja.distancia != null ? `Distancia al borde ${caja.distancia} °C` : null,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 500),
   }).catch((e) => console.warn('[wa-grupo] incidente', e.message));
   if (fase === 'urgente') {
     await avisarSituacionGrave({
@@ -1380,53 +1398,65 @@ async function publicarVuelta({ cfg, dispositivo, indice, now, avisos, abiertos 
   const nombre = nombreVisible(equipo.nombre);
   const ahora = estadoActualDe(dispositivo);
   const rowKey = deviceRowKey(dispositivo);
-  const relatos = [];
-  for (const envio of abiertos) {
-    const relato = textoRecuperacionGrupo({
-      kind: envio.kind,
-      horas: horasEntre(envio.since, now),
-      desde: envio.since ? fechaCorta(envio.since) : '',
-      hasta: fechaCorta(now.toISOString()),
-      ahora,
-      agradecio: envio.huboRespuesta === true,
-    });
-    relatos.push(relato);
-    const guardadas = Array.isArray(envio.menciones) ? envio.menciones : [];
-    const menciones = [...new Set((guardadas.length ? guardadas : cfg.menciones || []).map(String))].filter((jid) =>
-      jid.includes('@')
-    );
-    const texto = armarAviso({
-      saludo: saludoDeMenciones(cfg, now),
-      marcas: textoMenciones(menciones),
-      nombre,
-      relato,
-    });
-    const grafica = await graficaHoras(equipo, 12, {
-      titulo: '12 h',
-      recuperacion: now.toISOString(),
-      leyenda: leyendaVuelta(envio.kind),
-    }).catch(() => null);
-    anotarHistorialGrupo(cfg.jid, texto, 'vuelta');
-    encolarAviso(cfg.jid, texto, {
+  const lista = Array.isArray(abiertos) ? abiertos.filter(Boolean) : [];
+  if (!lista.length) return;
+  // Un solo mensaje + una gráfica: si había fuera_rango y fuera_linea (o apagado)
+  // abiertos, no spamear dos vueltas idénticas al grupo.
+  const items = lista.map((envio) => ({
+    kind: envio.kind,
+    horas: horasEntre(envio.since, now),
+    desde: envio.since ? fechaCorta(envio.since) : '',
+    hasta: fechaCorta(now.toISOString()),
+  }));
+  const agradecio = lista.some((envio) => envio.huboRespuesta === true);
+  const relato = textoRecuperacionGrupoCombinado(items, { ahora, agradecio });
+  const menciones = [
+    ...new Set(
+      lista
+        .flatMap((envio) => (Array.isArray(envio.menciones) ? envio.menciones : []))
+        .concat(cfg.menciones || [])
+        .map(String)
+    ),
+  ].filter((jid) => jid.includes('@'));
+  const texto = armarAviso({
+    saludo: saludoDeMenciones(cfg, now),
+    marcas: textoMenciones(menciones),
+    nombre,
+    relato,
+  });
+  const kinds = lista.map((e) => e.kind);
+  const principal = lista.find((e) => e.kind === 'fuera_rango') || lista[0];
+  const grafica = await graficaHoras(equipo, 12, {
+    titulo: '12 h',
+    recuperacion: now.toISOString(),
+    leyenda: leyendaVueltaCombinada(kinds),
+  }).catch(() => null);
+  anotarHistorialGrupo(cfg.jid, texto, 'vuelta');
+  encolarAviso(
+    cfg.jid,
+    texto,
+    {
       tipo: 'vuelta_grupo',
       media: grafica?.media,
       mentions: menciones.length ? menciones : undefined,
-      quotedMessageId: citaDelAviso(cfg, rowKey, envio),
+      quotedMessageId: citaDelAviso(cfg, rowKey, principal),
       clave: claveDe({
         jid: cfg.jid,
         rowKey,
-        kind: envio.kind || 'vuelta',
-        marca: envio.since || now.toISOString(),
+        kind: kinds.length > 1 ? `vuelta_${kinds.sort().join('_')}` : principal.kind || 'vuelta',
+        marca: principal.since || now.toISOString(),
         pieza: 'vuelta',
       }),
-    }, dispositivo, nombre);
-  }
+    },
+    dispositivo,
+    nombre
+  );
   await registrarSeguimientoAlerta({
     rowKey,
     imei: dispositivo.imei,
     codigo: dispositivo.codigo,
     nombre,
-    texto: relatos.join('\n'),
+    texto: relato,
   }).catch((e) => console.warn('[wa-grupo] vuelta', e.message));
 }
 
