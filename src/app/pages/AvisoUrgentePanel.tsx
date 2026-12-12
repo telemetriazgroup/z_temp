@@ -114,12 +114,20 @@ function EquipoSelectBuscador({
 
 type Alcance = 'ambos' | 'apagado' | 'fuera_rango';
 type ContactoAu = {
+  /** Clave estable de fila en la UI (no se envía a la API). */
+  id?: string;
   nombre?: string;
   telefono: string;
   alcance?: Alcance;
   /** Opcional por contacto; si vacío no se manda a la API. */
   numeroRespaldo?: string;
 };
+
+let contactoUid = 0;
+function nuevoContactoId() {
+  contactoUid += 1;
+  return `c-${Date.now()}-${contactoUid}`;
+}
 
 type GrupoWa = {
   jid: string;
@@ -235,33 +243,43 @@ function etiquetaAlcance(a: Alcance | undefined): string {
   return 'Ambos';
 }
 
+function conIdFila(c: ContactoAu): ContactoAu {
+  return { ...c, id: c.id || nuevoContactoId() };
+}
+
 function contactosDeAu(au: NonNullable<GrupoWa['avisoUrgente']> | undefined): ContactoAu[] {
   if (!au) return [];
   if (au.contactos?.length) {
-    return au.contactos.map((c) => ({
-      ...c,
-      alcance: c.alcance || 'ambos',
-      numeroRespaldo: c.numeroRespaldo || '',
-    }));
+    return au.contactos.map((c) =>
+      conIdFila({
+        ...c,
+        alcance: c.alcance || 'ambos',
+        numeroRespaldo: c.numeroRespaldo || '',
+      })
+    );
   }
   if (au.contactosLlamada?.length) {
-    return au.contactosLlamada.map((c) => ({
-      ...c,
-      alcance: c.alcance || 'ambos',
-      numeroRespaldo: c.numeroRespaldo || '',
-    }));
+    return au.contactosLlamada.map((c) =>
+      conIdFila({
+        ...c,
+        alcance: c.alcance || 'ambos',
+        numeroRespaldo: c.numeroRespaldo || '',
+      })
+    );
   }
   const tels = au.telefonosLlamada?.length
     ? au.telefonosLlamada
     : au.telefono
       ? [au.telefono]
       : [];
-  return tels.map((t) => ({
-    nombre: '',
-    telefono: t,
-    alcance: 'ambos' as Alcance,
-    numeroRespaldo: '',
-  }));
+  return tels.map((t) =>
+    conIdFila({
+      nombre: '',
+      telefono: t,
+      alcance: 'ambos' as Alcance,
+      numeroRespaldo: '',
+    })
+  );
 }
 
 function patchAu(
@@ -291,18 +309,29 @@ function patchAu(
 
 function syncContactos(lista: ContactoAu[]) {
   const editables = lista.map((c) => {
-    const telefono = String(c.telefono || '').replace(/[^\d+]/g, '');
-    const numeroRespaldo = String(c.numeroRespaldo || '').replace(/[^\d]/g, '');
+    // No limpiar en cada tecla: solo conservar texto; al guardar/API se normaliza.
     return {
-      nombre: String(c.nombre || '')
-        .trim()
-        .slice(0, 40),
-      telefono,
+      id: c.id || nuevoContactoId(),
+      nombre: String(c.nombre || '').slice(0, 40),
+      telefono: String(c.telefono || ''),
       alcance: (c.alcance || 'ambos') as Alcance,
-      numeroRespaldo: numeroRespaldo.length >= 8 ? numeroRespaldo : '',
+      numeroRespaldo: String(c.numeroRespaldo || ''),
     };
   });
-  const validos = editables.filter((c) => c.telefono.replace(/\D/g, '').length >= 8);
+  const validos = editables
+    .map((c) => ({
+      ...c,
+      telefono: c.telefono.replace(/[^\d]/g, ''),
+      numeroRespaldo: c.numeroRespaldo.replace(/[^\d]/g, ''),
+      nombre: c.nombre.trim(),
+    }))
+    .filter((c) => c.telefono.length >= 8)
+    .map((c) => ({
+      nombre: c.nombre,
+      telefono: c.telefono,
+      alcance: c.alcance,
+      numeroRespaldo: c.numeroRespaldo.length >= 8 ? c.numeroRespaldo : '',
+    }));
   return {
     contactos: editables,
     contactosLlamada: validos,
@@ -559,7 +588,13 @@ export function AvisoUrgentePanel({
                   onClick={() =>
                     setContactos([
                       ...contactos,
-                      { nombre: '', telefono: '', alcance: 'ambos', numeroRespaldo: '' },
+                      {
+                        id: nuevoContactoId(),
+                        nombre: '',
+                        telefono: '',
+                        alcance: 'ambos',
+                        numeroRespaldo: '',
+                      },
                     ])
                   }
                 >
@@ -576,7 +611,7 @@ export function AvisoUrgentePanel({
               <div className="space-y-2">
                 {contactos.map((c, i) => (
                   <div
-                    key={`${c.telefono}-${i}`}
+                    key={c.id || `fila-${i}`}
                     className="grid gap-2 rounded-md border bg-muted/20 p-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,7rem)_minmax(0,9rem)_minmax(0,9rem)_minmax(0,1fr)_auto]"
                   >
                     <label className="text-[11px]">
@@ -603,11 +638,7 @@ export function AvisoUrgentePanel({
                         className="mt-0.5 h-8 font-mono"
                         placeholder="vacío = sin respaldo"
                         value={c.numeroRespaldo || ''}
-                        onChange={(e) =>
-                          patchContacto(i, {
-                            numeroRespaldo: e.target.value.replace(/[^\d]/g, ''),
-                          })
-                        }
+                        onChange={(e) => patchContacto(i, { numeroRespaldo: e.target.value })}
                       />
                     </label>
                     <label className="text-[11px]">
