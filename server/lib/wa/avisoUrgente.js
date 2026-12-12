@@ -94,6 +94,14 @@ export function horasPrimeraLlamada(umbralHoras) {
   return horasTrasPrimerAvisoGrupo(umbralHoras) * 2;
 }
 
+/** Cierre del mensaje según tipo de evento. */
+export function cierreMensajeUrgente(kind) {
+  if (kind === 'apagado' || kind === 'fuera_linea') {
+    return 'Validar operaciones del cliente por favor.';
+  }
+  return 'Revisar de inmediato por favor.';
+}
+
 /** Mensaje TTS. Recordatorio: "Amable recordatorio N. …" */
 export function mensajeUrgenteWebhook({
   nombre,
@@ -109,10 +117,11 @@ export function mensajeUrgenteWebhook({
   const horasTxt = Number.isFinite(Number(horas))
     ? ` Lleva ${Math.round(Number(horas) * 10) / 10} horas.`
     : '';
+  const cierre = cierreMensajeUrgente(kind);
   if (tipo === 'recordatorio' && Number(numeroRecordatorio) >= 1) {
-    return `${saludo}Amable recordatorio ${Number(numeroRecordatorio)}. Evento (${tipoEvt}) ${equipo}.${horasTxt} Revisar de inmediato.`;
+    return `${saludo}Amable recordatorio ${Number(numeroRecordatorio)}. Evento (${tipoEvt}) ${equipo}.${horasTxt} ${cierre}`;
   }
-  return `${saludo}Evento (${tipoEvt}) ${equipo}.${horasTxt} Revisar de inmediato.`;
+  return `${saludo}Evento (${tipoEvt}) ${equipo}.${horasTxt} ${cierre}`;
 }
 
 function parseContactoLinea(linea) {
@@ -144,10 +153,14 @@ function normalizarContactoObj(item) {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 40);
+  const respaldoRaw = item.numeroRespaldo ?? item.numero_respaldo ?? item.respaldo ?? '';
+  const numeroRespaldo = normalizarTelefono(respaldoRaw) || '';
   return {
     nombre,
     telefono,
     alcance: normalizarAlcance(item.alcance ?? item.tipo ?? item.avisos ?? 'ambos'),
+    /** Opcional: solo se envía a la API si este contacto tiene respaldo. */
+    numeroRespaldo: numeroRespaldo.length >= 8 ? numeroRespaldo : '',
   };
 }
 
@@ -467,11 +480,8 @@ function payloadLlamadaApi(au, { mensaje, numeros, numeroRespaldo = null } = {})
     timbre_seg: au.timbreSeg ?? TIMBRE_LLAMADA_DEFAULT_SEG,
     enviar_mensaje: au.enviarMensaje !== false,
   };
-  const respaldo =
-    numeroParaWebhook(numeroRespaldo) ||
-    numeroParaWebhook(au.numeroRespaldo) ||
-    (au.numerosRespaldo || []).map(numeroParaWebhook).find(Boolean) ||
-    null;
+  // Respaldo solo si este contacto/llamada lo trae (no global).
+  const respaldo = numeroParaWebhook(numeroRespaldo);
   if (respaldo) payload.numero_respaldo = respaldo;
   return payload;
 }
@@ -522,15 +532,18 @@ export async function postWebhookContactos(
     if (c.nombre && !/^hola\s/i.test(mensajeFinal)) {
       mensajeFinal = `Hola ${c.nombre}. ${mensajeFinal}`;
     }
+    const respaldoContacto =
+      numeroRespaldoOverride || c.numeroRespaldo || c.numero_respaldo || '';
     const payload = payloadLlamadaApi(au, {
       mensaje: mensajeFinal,
       numeros: [num],
-      numeroRespaldo: numeroRespaldoOverride,
+      numeroRespaldo: respaldoContacto || null,
     });
     const r = await postWebhook(au, payload);
     detalle.push({
       nombre: c.nombre || null,
       telefono: c.telefono,
+      numeroRespaldo: payload.numero_respaldo || null,
       alcance: c.alcance,
       numero: num,
       mensaje: mensajeFinal,

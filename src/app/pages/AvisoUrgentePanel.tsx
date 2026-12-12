@@ -1,12 +1,125 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 
 const BASE = import.meta.env.VITE_CORREO_API_BASE ?? '/reefer/api/correo';
 
+type EquipoOpcion = { rowKey: string; label: string; labelAudio: string };
+
+/** Buscador tipo select2: filtra desde el 3.er carácter. */
+function EquipoSelectBuscador({
+  equipos,
+  value,
+  onChange,
+}: {
+  equipos: EquipoOpcion[];
+  value: string;
+  onChange: (eq: EquipoOpcion | null) => void;
+}) {
+  const seleccionado = equipos.find((e) => e.rowKey === value) || null;
+  const [abierto, setAbierto] = useState(false);
+  const [q, setQ] = useState('');
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!abierto) setQ('');
+  }, [abierto]);
+
+  useEffect(() => {
+    function fuera(ev: MouseEvent) {
+      if (!wrapRef.current?.contains(ev.target as Node)) setAbierto(false);
+    }
+    document.addEventListener('mousedown', fuera);
+    return () => document.removeEventListener('mousedown', fuera);
+  }, []);
+
+  const filtro = q.trim().toLocaleLowerCase('es');
+  const listos =
+    filtro.length < 3
+      ? []
+      : equipos
+          .filter((e) => e.label.toLocaleLowerCase('es').includes(filtro))
+          .slice(0, 40);
+
+  return (
+    <div ref={wrapRef} className="relative mt-1 max-w-xl">
+      <button
+        type="button"
+        className="flex h-9 w-full items-center justify-between rounded-md border bg-background px-2 text-left text-sm"
+        onClick={() => setAbierto((v) => !v)}
+      >
+        <span className={seleccionado ? 'truncate' : 'text-muted-foreground'}>
+          {seleccionado ? seleccionado.label : 'Buscar y seleccionar equipo…'}
+        </span>
+        <span className="ml-2 shrink-0 text-muted-foreground">{abierto ? '▴' : '▾'}</span>
+      </button>
+      {abierto && (
+        <div className="absolute z-30 mt-1 w-full rounded-md border bg-background shadow-md">
+          <div className="border-b p-2">
+            <Input
+              autoFocus
+              className="h-8"
+              placeholder="Escriba al menos 3 caracteres…"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setAbierto(false);
+              }}
+            />
+          </div>
+          <div className="max-h-56 overflow-auto py-1">
+            {seleccionado && (
+              <button
+                type="button"
+                className="block w-full px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted"
+                onClick={() => {
+                  onChange(null);
+                  setAbierto(false);
+                }}
+              >
+                Quitar selección
+              </button>
+            )}
+            {filtro.length < 3 ? (
+              <p className="px-2 py-3 text-xs text-muted-foreground">
+                Escriba 3 o más caracteres para buscar entre {equipos.length} equipos.
+              </p>
+            ) : listos.length === 0 ? (
+              <p className="px-2 py-3 text-xs text-muted-foreground">Sin coincidencias.</p>
+            ) : (
+              listos.map((e) => (
+                <button
+                  key={e.rowKey}
+                  type="button"
+                  className={`block w-full truncate px-2 py-1.5 text-left text-sm hover:bg-muted ${
+                    e.rowKey === value ? 'bg-muted font-medium' : ''
+                  }`}
+                  onClick={() => {
+                    onChange(e);
+                    setAbierto(false);
+                  }}
+                  title={e.label}
+                >
+                  {e.label}
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 type Alcance = 'ambos' | 'apagado' | 'fuera_rango';
-type ContactoAu = { nombre?: string; telefono: string; alcance?: Alcance };
+type ContactoAu = {
+  nombre?: string;
+  telefono: string;
+  alcance?: Alcance;
+  /** Opcional por contacto; si vacío no se manda a la API. */
+  numeroRespaldo?: string;
+};
 
 type GrupoWa = {
   jid: string;
@@ -124,16 +237,31 @@ function etiquetaAlcance(a: Alcance | undefined): string {
 
 function contactosDeAu(au: NonNullable<GrupoWa['avisoUrgente']> | undefined): ContactoAu[] {
   if (!au) return [];
-  if (au.contactos?.length) return au.contactos.map((c) => ({ ...c, alcance: c.alcance || 'ambos' }));
+  if (au.contactos?.length) {
+    return au.contactos.map((c) => ({
+      ...c,
+      alcance: c.alcance || 'ambos',
+      numeroRespaldo: c.numeroRespaldo || '',
+    }));
+  }
   if (au.contactosLlamada?.length) {
-    return au.contactosLlamada.map((c) => ({ ...c, alcance: c.alcance || 'ambos' }));
+    return au.contactosLlamada.map((c) => ({
+      ...c,
+      alcance: c.alcance || 'ambos',
+      numeroRespaldo: c.numeroRespaldo || '',
+    }));
   }
   const tels = au.telefonosLlamada?.length
     ? au.telefonosLlamada
     : au.telefono
       ? [au.telefono]
       : [];
-  return tels.map((t) => ({ nombre: '', telefono: t, alcance: 'ambos' as Alcance }));
+  return tels.map((t) => ({
+    nombre: '',
+    telefono: t,
+    alcance: 'ambos' as Alcance,
+    numeroRespaldo: '',
+  }));
 }
 
 function patchAu(
@@ -162,13 +290,18 @@ function patchAu(
 }
 
 function syncContactos(lista: ContactoAu[]) {
-  const editables = lista.map((c) => ({
-    nombre: String(c.nombre || '')
-      .trim()
-      .slice(0, 40),
-    telefono: String(c.telefono || '').replace(/[^\d+]/g, ''),
-    alcance: (c.alcance || 'ambos') as Alcance,
-  }));
+  const editables = lista.map((c) => {
+    const telefono = String(c.telefono || '').replace(/[^\d+]/g, '');
+    const numeroRespaldo = String(c.numeroRespaldo || '').replace(/[^\d]/g, '');
+    return {
+      nombre: String(c.nombre || '')
+        .trim()
+        .slice(0, 40),
+      telefono,
+      alcance: (c.alcance || 'ambos') as Alcance,
+      numeroRespaldo: numeroRespaldo.length >= 8 ? numeroRespaldo : '',
+    };
+  });
   const validos = editables.filter((c) => c.telefono.replace(/\D/g, '').length >= 8);
   return {
     contactos: editables,
@@ -314,7 +447,14 @@ export function AvisoUrgentePanel({
     setEnviando(true);
     try {
       const demoContactos = numDemo
-        ? [{ nombre: demoNombre.trim(), telefono: numDemo, alcance: 'ambos' as Alcance }]
+        ? [
+            {
+              nombre: demoNombre.trim(),
+              telefono: numDemo,
+              alcance: 'ambos' as Alcance,
+              numeroRespaldo: demoRespaldo.replace(/[^\d]/g, '') || '',
+            },
+          ]
         : undefined;
       const body = await api<{
         data: {
@@ -419,7 +559,7 @@ export function AvisoUrgentePanel({
                   onClick={() =>
                     setContactos([
                       ...contactos,
-                      { nombre: '', telefono: '', alcance: 'ambos' },
+                      { nombre: '', telefono: '', alcance: 'ambos', numeroRespaldo: '' },
                     ])
                   }
                 >
@@ -427,8 +567,8 @@ export function AvisoUrgentePanel({
                 </Button>
               </div>
               <p className="text-[11px] text-muted-foreground">
-                Nombre opcional para el saludo («Hola Luis…»). Alcance: a quién avisar según el tipo
-                de evento.
+                Nombre opcional («Hola Luis…»). Respaldo opcional por contacto (si no contesta en 2
+                intentos). Si lo deja vacío, ese número no lleva respaldo.
               </p>
               {contactos.length === 0 && (
                 <p className="text-xs text-amber-700">Aún no hay contactos. Agregue al menos uno.</p>
@@ -437,7 +577,7 @@ export function AvisoUrgentePanel({
                 {contactos.map((c, i) => (
                   <div
                     key={`${c.telefono}-${i}`}
-                    className="grid gap-2 rounded-md border bg-muted/20 p-2 sm:grid-cols-[minmax(0,8rem)_minmax(0,10rem)_minmax(0,1fr)_auto]"
+                    className="grid gap-2 rounded-md border bg-muted/20 p-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,7rem)_minmax(0,9rem)_minmax(0,9rem)_minmax(0,1fr)_auto]"
                   >
                     <label className="text-[11px]">
                       Nombre
@@ -455,6 +595,19 @@ export function AvisoUrgentePanel({
                         placeholder="929467505"
                         value={c.telefono}
                         onChange={(e) => patchContacto(i, { telefono: e.target.value })}
+                      />
+                    </label>
+                    <label className="text-[11px]">
+                      Respaldo (opcional)
+                      <Input
+                        className="mt-0.5 h-8 font-mono"
+                        placeholder="vacío = sin respaldo"
+                        value={c.numeroRespaldo || ''}
+                        onChange={(e) =>
+                          patchContacto(i, {
+                            numeroRespaldo: e.target.value.replace(/[^\d]/g, ''),
+                          })
+                        }
                       />
                     </label>
                     <label className="text-[11px]">
@@ -486,22 +639,6 @@ export function AvisoUrgentePanel({
               </div>
             </div>
 
-            <label className="block text-xs max-w-sm">
-              Número de respaldo (si no contestan en 2 intentos)
-              <Input
-                className="mt-1 font-mono"
-                placeholder="929105967"
-                value={grupo.avisoUrgente?.numeroRespaldo || ''}
-                onChange={(e) =>
-                  actualizarAu({
-                    numeroRespaldo: e.target.value.replace(/[^\d]/g, ''),
-                    numerosRespaldo: e.target.value.replace(/[^\d]/g, '')
-                      ? [e.target.value.replace(/[^\d]/g, '')]
-                      : [],
-                  })
-                }
-              />
-            </label>
             <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 max-w-5xl">
               <label className="text-xs">
                 Margen extendido (°C)
@@ -589,32 +726,26 @@ export function AvisoUrgentePanel({
             uno de los contactos guardados). Si deja el número vacío, usa los contactos
             registrados.
           </p>
-          <label className="block text-xs">
+          <div className="block text-xs max-w-xl">
             Equipo del grupo
-            <select
-              className="mt-1 block h-9 w-full max-w-xl rounded-md border bg-background px-2 text-sm"
+            <EquipoSelectBuscador
+              equipos={equiposGrupo}
               value={demoRowKey}
-              onChange={(e) => {
-                setDemoRowKey(e.target.value);
-                const eq = equiposGrupo.find((x) => x.rowKey === e.target.value);
+              onChange={(eq) => {
+                setDemoRowKey(eq?.rowKey || '');
                 if (eq) {
                   const saludo = demoNombre.trim() ? `Hola ${demoNombre.trim()}. ` : '';
+                  // Demo por defecto asume APAGADO → validar operaciones.
+                  const cierre = 'Validar operaciones del cliente por favor.';
                   setDemoMensaje(
                     demoTipo === 'recordatorio'
-                      ? `${saludo}Amable recordatorio ${demoRecN}. Evento (APAGADO) ${eq.labelAudio}. Revisar de inmediato.`
-                      : `${saludo}Evento (APAGADO) ${eq.labelAudio}. Revisar de inmediato.`
+                      ? `${saludo}Amable recordatorio ${demoRecN}. Evento (APAGADO) ${eq.labelAudio}. ${cierre}`
+                      : `${saludo}Evento (APAGADO) ${eq.labelAudio}. ${cierre}`
                   );
                 }
               }}
-            >
-              <option value="">Seleccione equipo…</option>
-              {equiposGrupo.map((e) => (
-                <option key={e.rowKey} value={e.rowKey}>
-                  {e.label}
-                </option>
-              ))}
-            </select>
-          </label>
+            />
+          </div>
           {demoRowKey && (
             <p className="text-[11px] text-muted-foreground">
               Nombre en audio:{' '}

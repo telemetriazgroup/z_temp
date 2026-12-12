@@ -139,5 +139,21 @@ const msg = mensajeUrgenteWebhook({
 });
 assert.match(msg, /Hola Luis/);
 assert.match(msg, /APAGADO/);
+assert.match(msg, /Validar operaciones del cliente por favor/i);
+assert.doesNotMatch(msg, /Revisar de inmediato/i);
+
+const msgRango = mensajeUrgenteWebhook({
+  nombre: limpio,
+  kind: 'fuera_rango',
+  horas: 4,
+});
+assert.match(msgRango, /Revisar de inmediato por favor/i);
+assert.doesNotMatch(msgRango, /Validar operaciones/i);
+
+const msgCob = mensajeUrgenteWebhook({
+  nombre: limpio,
+  kind: 'fuera_linea',
+});
+assert.match(msgCob, /Validar operaciones del cliente por favor/i);
 
 console.log('aviso-urgente-ok');
