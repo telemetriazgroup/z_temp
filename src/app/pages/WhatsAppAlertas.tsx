@@ -67,8 +67,32 @@ type GrupoWa = {
   autorizadosAlertas?: string[];
   horaDesde: number;
   horaHasta: number;
+  avisoUrgente?: {
+    activo?: boolean;
+    webhookUrl?: string;
+    webhookKey?: string;
+    telefono?: string;
+    margenC?: number;
+    duracionSeg?: number;
+  };
 };
 type HistorialGrupo = { jid: string; texto: string; tipo: string; at: string };
+
+function patchAvisoUrgente(
+  grupo: GrupoWa,
+  patch: Partial<NonNullable<GrupoWa['avisoUrgente']>>
+): GrupoWa['avisoUrgente'] {
+  return {
+    activo: false,
+    webhookUrl: '',
+    webhookKey: '',
+    telefono: '',
+    margenC: 3,
+    duracionSeg: 30,
+    ...(grupo.avisoUrgente || {}),
+    ...patch,
+  };
+}
 
 function claveEquipo(d: DispositivoUltimoEstado) {
   return d.codigo ? `${d.codigo}-${d.imei}` : d.imei;
@@ -126,6 +150,12 @@ export default function WhatsAppAlertas() {
   const [grupos, setGrupos] = useState<GrupoWa[]>([]);
   const [historial, setHistorial] = useState<HistorialGrupo[]>([]);
   const [grupoAbierto, setGrupoAbierto] = useState('');
+  const [demoUrgente, setDemoUrgente] = useState({
+    mensaje: 'Prueba ZTRACK aviso urgente. Todo está bien con la telemetría, nos vemos luego.',
+    telefono: '',
+    duracionSeg: 30,
+  });
+  const [demoEnviando, setDemoEnviando] = useState(false);
   const [flota, setFlota] = useState<DispositivoUltimoEstado[]>([]);
   const [buscaEquipo, setBuscaEquipo] = useState('');
   const [gruposCorreo, setGruposCorreo] = useState<GrupoCorreoListo[]>([]);
@@ -287,6 +317,39 @@ export default function WhatsAppAlertas() {
       );
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'No se pudo guardar el grupo');
+    }
+  }
+
+  async function enviarDemoUrgente(grupo: GrupoWa) {
+    const url = String(grupo.avisoUrgente?.webhookUrl || '').trim();
+    if (!url) {
+      toast.error('Guarde primero la URL del webhook en este grupo');
+      return;
+    }
+    setDemoEnviando(true);
+    try {
+      const body = await api<{
+        data: { ok?: boolean; payload?: { mensaje: string; numeros: string[]; duracion_seg: number } };
+      }>('/aviso-urgente/demo', {
+        method: 'POST',
+        body: JSON.stringify({
+          webhookUrl: url,
+          webhookKey: grupo.avisoUrgente?.webhookKey || '',
+          mensaje: demoUrgente.mensaje,
+          telefono: demoUrgente.telefono || grupo.avisoUrgente?.telefono || '',
+          duracionSeg: demoUrgente.duracionSeg,
+        }),
+      });
+      const p = body.data?.payload;
+      toast.success(
+        p
+          ? `Demo enviada a ${p.numeros?.join(', ')} · ${p.duracion_seg}s`
+          : 'Demo enviada al webhook'
+      );
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'No se pudo enviar la demo');
+    } finally {
+      setDemoEnviando(false);
     }
   }
 
@@ -555,7 +618,14 @@ export default function WhatsAppAlertas() {
                       onClick={() => {
                         const siguiente = abierto ? '' : grupo.jid;
                         setGrupoAbierto(siguiente);
-                        if (siguiente) cargarHistorialGrupo(siguiente).catch(() => setHistorial([]));
+                        if (siguiente) {
+                          cargarHistorialGrupo(siguiente).catch(() => setHistorial([]));
+                          setDemoUrgente((d) => ({
+                            ...d,
+                            telefono: grupo.avisoUrgente?.telefono || d.telefono,
+                            duracionSeg: grupo.avisoUrgente?.duracionSeg ?? d.duracionSeg,
+                          }));
+                        }
                       }}
                     >
                       <span>
@@ -951,6 +1021,173 @@ export default function WhatsAppAlertas() {
                               : ''}.
                           </p>
                         </div>
+
+                        <div className="rounded-md border border-red-200 bg-red-50/40 p-3 space-y-3">
+                          <div>
+                            <p className="text-sm font-semibold text-red-900">AVISO URGENTE</p>
+                            <p className="text-xs text-muted-foreground mt-1">
+                              Tras el primer aviso al grupo y las esperas de 30 min, en el próximo seguimiento se
+                              evalúa si el caso es grave. Fuera de rango: el retorno debe seguir fuera del rango
+                              extendido (bordes ± margen). Entonces se llama al webhook (p. ej. automatización de
+                              llamada) y se manda la gráfica al número directo (más tabla de datos si es fuera de
+                              rango).
+                            </p>
+                          </div>
+                          <label className="flex items-center gap-2 text-sm">
+                            <input
+                              type="checkbox"
+                              checked={grupo.avisoUrgente?.activo === true}
+                              onChange={(e) =>
+                                patchGrupo(grupo.jid, {
+                                  avisoUrgente: patchAvisoUrgente(grupo, { activo: e.target.checked }),
+                                })
+                              }
+                            />
+                            Activar aviso urgente en este grupo
+                          </label>
+                          <label className="block text-xs">
+                            URL del webhook (API)
+                            <Input
+                              className="mt-1 font-mono text-xs"
+                              placeholder="https://api2.cursor.sh/automations/webhook/…"
+                              value={grupo.avisoUrgente?.webhookUrl || ''}
+                              onChange={(e) =>
+                                patchGrupo(grupo.jid, {
+                                  avisoUrgente: patchAvisoUrgente(grupo, { webhookUrl: e.target.value }),
+                                })
+                              }
+                            />
+                          </label>
+                          <label className="block text-xs">
+                            Clave Bearer
+                            <Input
+                              className="mt-1 font-mono text-xs"
+                              type="password"
+                              autoComplete="off"
+                              placeholder="TU_CLAVE"
+                              value={grupo.avisoUrgente?.webhookKey || ''}
+                              onChange={(e) =>
+                                patchGrupo(grupo.jid, {
+                                  avisoUrgente: patchAvisoUrgente(grupo, { webhookKey: e.target.value }),
+                                })
+                              }
+                            />
+                          </label>
+                          <div className="grid gap-2 sm:grid-cols-3">
+                            <label className="text-xs">
+                              Teléfono DM (aviso directo)
+                              <Input
+                                className="mt-1"
+                                placeholder="929467505"
+                                value={grupo.avisoUrgente?.telefono || ''}
+                                onChange={(e) =>
+                                  patchGrupo(grupo.jid, {
+                                    avisoUrgente: patchAvisoUrgente(grupo, { telefono: e.target.value }),
+                                  })
+                                }
+                              />
+                            </label>
+                            <label className="text-xs">
+                              Margen extendido (°C)
+                              <Input
+                                type="number"
+                                min={0}
+                                max={20}
+                                step={0.5}
+                                className="mt-1"
+                                value={grupo.avisoUrgente?.margenC ?? 3}
+                                onChange={(e) =>
+                                  patchGrupo(grupo.jid, {
+                                    avisoUrgente: patchAvisoUrgente(grupo, {
+                                      margenC: Number(e.target.value),
+                                    }),
+                                  })
+                                }
+                              />
+                            </label>
+                            <label className="text-xs">
+                              Duración llamada (seg)
+                              <Input
+                                type="number"
+                                min={10}
+                                max={120}
+                                className="mt-1"
+                                value={grupo.avisoUrgente?.duracionSeg ?? 30}
+                                onChange={(e) =>
+                                  patchGrupo(grupo.jid, {
+                                    avisoUrgente: patchAvisoUrgente(grupo, {
+                                      duracionSeg: Number(e.target.value),
+                                    }),
+                                  })
+                                }
+                              />
+                            </label>
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            Ejemplo: rango normal −25…−15 °C con margen 3 → umbral grave fuera de −28…−12 °C.
+                            Si el retorno está entre −15 y −12 (o −28 y −25), sigue el seguimiento normal sin
+                            llamada. Payload del webhook:{' '}
+                            <code className="text-[10px]">
+                              {'{"mensaje":"…","numeros":["929467505"],"duracion_seg":30}'}
+                            </code>
+                          </p>
+
+                          <div className="rounded-md border border-dashed border-red-300 bg-white/70 p-3 space-y-2">
+                            <p className="text-xs font-semibold text-red-900">Demo del webhook</p>
+                            <p className="text-[11px] text-muted-foreground">
+                              Prueba la API con el mensaje, número y segundos que quieras. Usa la URL y clave
+                              guardadas arriba (no hace falta que el aviso urgente esté activo).
+                            </p>
+                            <label className="block text-xs">
+                              Mensaje
+                              <textarea
+                                className="mt-1 w-full min-h-[72px] rounded-md border bg-background px-2 py-1.5 text-sm"
+                                value={demoUrgente.mensaje}
+                                onChange={(e) =>
+                                  setDemoUrgente((d) => ({ ...d, mensaje: e.target.value }))
+                                }
+                              />
+                            </label>
+                            <div className="grid gap-2 sm:grid-cols-2">
+                              <label className="text-xs">
+                                Número
+                                <Input
+                                  className="mt-1"
+                                  placeholder="929467505"
+                                  value={demoUrgente.telefono}
+                                  onChange={(e) =>
+                                    setDemoUrgente((d) => ({ ...d, telefono: e.target.value }))
+                                  }
+                                />
+                              </label>
+                              <label className="text-xs">
+                                Tiempo (segundos)
+                                <Input
+                                  type="number"
+                                  min={10}
+                                  max={120}
+                                  className="mt-1"
+                                  value={demoUrgente.duracionSeg}
+                                  onChange={(e) =>
+                                    setDemoUrgente((d) => ({
+                                      ...d,
+                                      duracionSeg: Number(e.target.value) || 30,
+                                    }))
+                                  }
+                                />
+                              </label>
+                            </div>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              disabled={demoEnviando}
+                              onClick={() => void enviarDemoUrgente(grupo)}
+                            >
+                              {demoEnviando ? 'Enviando…' : 'Enviar demo a la API'}
+                            </Button>
+                          </div>
+                        </div>
+
                         <Button onClick={() => guardarGrupo(grupo)}>Guardar este grupo</Button>
                         <div>
                           <p className="text-xs font-medium mb-1">Historial de respuestas</p>

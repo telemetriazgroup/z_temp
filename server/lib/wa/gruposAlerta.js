@@ -49,6 +49,11 @@ import {
   textoRecuperacionGrupo,
   textoRecuperacionGrupoCombinado,
 } from './cobertura.js';
+import {
+  debeAvisarUrgente,
+  dispararAvisoUrgente,
+  normalizarAvisoUrgente,
+} from './avisoUrgente.js';
 import { charlaMs, dentroDeVentana, leerAjustesWa } from './ajustes.js';
 import { jidDeTelefono } from './telefono.js';
 import { encolarTexto, ultimaOmision } from './outbox.js';
@@ -415,6 +420,7 @@ export function guardarGrupoAlerta(input) {
     nombres: normalizarNombres(input?.nombres ?? previo.nombres),
     alertasAutomaticas: alertasAutomaticasDe(input, previo, rowKeys),
     autorizadosAlertas: listaJids(input?.autorizadosAlertas ?? previo.autorizadosAlertas),
+    avisoUrgente: normalizarAvisoUrgente(input?.avisoUrgente, previo.avisoUrgente),
     updatedAt: new Date().toISOString(),
   };
   if (next.horaDesde >= next.horaHasta) {
@@ -455,6 +461,7 @@ export function mezclarGrupos(vivos) {
       nombres: normalizarNombres(cfg?.nombres),
       horaDesde: horaDesdeDe(cfg),
       horaHasta: horaHastaDe(cfg),
+      avisoUrgente: normalizarAvisoUrgente(cfg?.avisoUrgente),
     };
   });
   for (const g of guardados.values()) {
@@ -480,6 +487,7 @@ function grupoDesdeGuardado(g) {
     nombres: normalizarNombres(g.nombres),
     horaDesde: horaDesdeDe(g),
     horaHasta: horaHastaDe(g),
+    avisoUrgente: normalizarAvisoUrgente(g.avisoUrgente),
     guardado: true,
   };
 }
@@ -1721,6 +1729,10 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
             (x) => !(x.jid === cfg.jid && x.rowKey === rowKey && x.kind === condicion.kind)
           );
           previoEnvio.esperas = decision.esperas;
+          previoEnvio.esperasHechas = Math.max(
+            Number(previoEnvio.esperasHechas) || 0,
+            Number(decision.esperas) || 0
+          );
           previoEnvio.proximaRevision = new Date(now.getTime() + decision.proximaEnMs).toISOString();
           previoEnvio.distanciaEspera = tendencia?.distancia ?? caja.distancia;
           cambio = true;
@@ -1743,13 +1755,49 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
             }),
           });
         } else if (decision.accion === 'texto' || decision.accion === 'grafica') {
+          const evalUrgente = debeAvisarUrgente({
+            cfg,
+            kind: condicion.kind,
+            decisionAccion: decision.accion,
+            esperasHechas: Number(previoEnvio.esperasHechas) || Number(previoEnvio.esperas) || 0,
+            caja,
+            yaEnviadoUrgente: Boolean(previoEnvio.avisoUrgenteAt),
+          });
+          if (evalUrgente.si) {
+            const equipoUrg = equipoParaGrafica(dispositivo, indice);
+            const nombreUrg = nombreVisible(previoEnvio.nombre || equipoUrg.nombre);
+            const horasUrg = previoEnvio.since ? horasEntre(previoEnvio.since, now) : null;
+            previoEnvio.avisoUrgenteAt = now.toISOString();
+            cambio = true;
+            void dispararAvisoUrgente({
+              cfg,
+              dispositivo,
+              equipo: equipoUrg,
+              nombre: nombreUrg,
+              kind: condicion.kind,
+              horas: horasUrg,
+              caja,
+              evalUrgente,
+              anotarDecision,
+            }).catch((e) => console.warn('[wa-grupo] aviso urgente', e.message));
+          } else if (
+            cfg?.avisoUrgente?.activo === true &&
+            condicion.kind === 'fuera_rango' &&
+            (Number(previoEnvio.esperasHechas) || 0) >= 1
+          ) {
+            void anotarDecision({
+              dispositivo,
+              nombre: previoEnvio.nombre || nombreVisible(nombreDe(dispositivo, indice)),
+              texto: `${horaLimaCorta(now)} sin_aviso_urgente. ${evalUrgente.motivo}.`,
+            });
+          }
           if (
             anotarCola(avisos, {
               jid: cfg.jid,
               rowKey,
               kind: condicion.kind,
               ronda: decision.accion,
-              critico: decision.critico === true,
+              critico: decision.critico === true || evalUrgente.si === true,
               motivo: decision.motivo,
             })
           ) {

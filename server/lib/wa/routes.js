@@ -41,6 +41,7 @@ import {
 } from './incidentes.js';
 import { escalarSeguimiento, suspenderSeguimiento } from './seguimientoAlerta.js';
 import { listarDecisionesHistorial } from './decisionesHistorial.js';
+import { probarWebhookUrgente } from './avisoUrgente.js';
 
 function esSuper(actor) {
   return actor?.superUser === true || actor?.category === 'superadmin';
@@ -361,6 +362,25 @@ export function createWaRouter({ actorOf }) {
       res.json({ ok: true, data });
     } catch (e) {
       res.status(500).json({ ok: false, error: e.message });
+    }
+  });
+
+  r.post('/aviso-urgente/demo', async (req, res) => {
+    if (!esSuper(actorOf(req))) return res.status(403).json({ ok: false, error: 'Se requiere superadmin' });
+    try {
+      const data = await probarWebhookUrgente({
+        webhookUrl: req.body?.webhookUrl,
+        webhookKey: req.body?.webhookKey,
+        mensaje: req.body?.mensaje,
+        telefono: req.body?.telefono,
+        duracionSeg: req.body?.duracionSeg,
+      });
+      if (!data.ok) {
+        return res.status(502).json({ ok: false, error: data.error || 'El webhook no respondió bien', data });
+      }
+      res.json({ ok: true, data });
+    } catch (e) {
+      res.status(e.status || 400).json({ ok: false, error: e.message });
     }
   });
 

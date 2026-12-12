@@ -56,6 +56,8 @@ export function resumenLogicaAlertas() {
     ],
     afinado:
       'Use este historial para ver por qué se avisó o se calló. Las notas de sistema guardan retorno, distancia, pendiente y motivo. El objetivo es ir sumando reglas más humanas, no más spam.',
+    avisoUrgente:
+      'Si el grupo tiene AVISO URGENTE activo: tras el primer aviso y esperas de 30 min, en el próximo seguimiento se evalúa el rango extendido (bordes ± margen). Si sigue fuera, se dispara el webhook de llamada y un DM con gráfica (y datos si es fuera de rango). Queda anotado como aviso_urgente.',
   };
 }
 
@@ -64,7 +66,8 @@ export function clasificarDecision(texto) {
   if (/prealerta/i.test(t) || /proximidad al rango/i.test(t)) return 'prealerta';
   if (/\bespera\./i.test(t) || (/espera/i.test(t) && /No se avisó/i.test(t))) return 'espera';
   if (/Alerta automática/i.test(t) || /Envío manual/i.test(t)) return 'envio';
-  if (/Situación grave/i.test(t)) return 'grave';
+  if (/Situación grave/i.test(t) || /aviso_urgente/i.test(t)) return 'grave';
+  if (/sin_aviso_urgente/i.test(t)) return 'espera';
   if (/WhatsApp /i.test(t)) return 'atencion_grupo';
   if (/\bgrafica\./i.test(t)) return 'seguimiento';
   if (/\btexto\./i.test(t)) return 'seguimiento';

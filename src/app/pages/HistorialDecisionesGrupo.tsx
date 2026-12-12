@@ -10,6 +10,7 @@ type ResumenLogica = {
   tipos: TipoLogica[];
   accionesEnHistorial: AccionLogica[];
   afinado: string;
+  avisoUrgente?: string;
 };
 
 type Decision = {
@@ -160,6 +161,11 @@ export function HistorialDecisionesGrupo() {
             <div className="space-y-3 text-sm">
               <p className="text-muted-foreground">{data.resumen.objetivo}</p>
               <p className="rounded-md bg-muted/50 px-3 py-2">{data.resumen.afinado}</p>
+              {data.resumen.avisoUrgente && (
+                <p className="rounded-md border border-red-200 bg-red-50/50 px-3 py-2 text-red-950">
+                  {data.resumen.avisoUrgente}
+                </p>
+              )}
               <div className="grid gap-3 md:grid-cols-3">
                 {data.resumen.tipos.map((tipo) => (
                   <div key={tipo.id} className="rounded-md border p-3 space-y-2">
