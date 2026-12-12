@@ -14,6 +14,7 @@ import { readJson, writeJson, uid } from '../store.js';
 
 export const MARGEN_URGENTE_DEFAULT_C = 3;
 export const DURACION_LLAMADA_DEFAULT_SEG = 30;
+export const TIMBRE_LLAMADA_DEFAULT_SEG = 30;
 export const HORA_DESDE_URGENTE_DEFAULT = 6;
 export const HORA_HASTA_URGENTE_DEFAULT = 23;
 export const MS_HORA = 60 * 60 * 1000;
@@ -29,15 +30,23 @@ function horaLimaNum(now = new Date()) {
   return Number(texto);
 }
 
+/**
+ * Nombre limpio para TTS/API: sin ZGRU, MMAU*, 4G, S.A., códigos 9…/100… ni puntos sobrantes.
+ */
 export function nombreParaAudio(value) {
   const limpio = String(value || '')
     .replace(/\bZGRU\w*/gi, ' ')
+    .replace(/\bMMAU\w*/gi, ' ')
     .replace(/\b4G\b/gi, ' ')
+    .replace(/\bS\.?\s*A\.?\b/gi, ' ')
     .replace(/\b9\d+\b/g, ' ')
     .replace(/\b100\d*\b/g, ' ')
     .replace(/[|/]+/g, ' ')
+    .replace(/\.(?=\s|$)/g, ' ')
+    .replace(/\s*\.\s*/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim()
+    .replace(/^[\s.]+|[\s.]+$/g, '');
   return limpio || 'el equipo';
 }
 
@@ -74,10 +83,15 @@ export function contactoAplicaAKind(contacto, kind) {
   return kind === 'apagado' || kind === 'fuera_linea';
 }
 
-export function horasPrimeraLlamada(umbralHoras) {
+/** Horas de espera tras el primer aviso al grupo antes de la 1ª llamada urgente. */
+export function horasTrasPrimerAvisoGrupo(umbralHoras) {
   const u = Number(umbralHoras);
-  const base = Number.isFinite(u) && u > 0 ? u : 2;
-  return base * 2;
+  return Number.isFinite(u) && u > 0 ? u : 2;
+}
+
+/** @deprecated usar horasTrasPrimerAvisoGrupo — la 1ª llamada ya no es umbral×2 desde el evento. */
+export function horasPrimeraLlamada(umbralHoras) {
+  return horasTrasPrimerAvisoGrupo(umbralHoras) * 2;
 }
 
 /** Mensaje TTS. Recordatorio: "Amable recordatorio N. …" */
@@ -173,6 +187,7 @@ export function normalizarAvisoUrgente(raw = {}, previo = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const margen = Number(src.margenC ?? base.margenC ?? MARGEN_URGENTE_DEFAULT_C);
   const duracion = Number(src.duracionSeg ?? base.duracionSeg ?? DURACION_LLAMADA_DEFAULT_SEG);
+  const timbre = Number(src.timbreSeg ?? base.timbreSeg ?? TIMBRE_LLAMADA_DEFAULT_SEG);
   const url = String(src.webhookUrl ?? base.webhookUrl ?? '').trim();
   const key = String(src.webhookKey ?? base.webhookKey ?? '').trim();
   const contactos = contactosDesdeLegacy(src, base);
@@ -181,8 +196,25 @@ export function normalizarAvisoUrgente(raw = {}, previo = {}) {
     contactosDm = listaContactos(src.contactosDm ?? base.contactosDm);
   }
   if (!contactosDm.length) contactosDm = contactos.map((c) => ({ ...c }));
+  const respaldos = listaContactos(
+    src.numerosRespaldo ?? src.numeros_respaldo ?? base.numerosRespaldo,
+    (() => {
+      const uno = normalizarTelefono(
+        src.numeroRespaldo ?? src.numero_respaldo ?? base.numeroRespaldo ?? ''
+      );
+      return uno ? [uno] : [];
+    })()
+  );
   const horaDesde = Number(src.horaDesde ?? base.horaDesde ?? HORA_DESDE_URGENTE_DEFAULT);
   const horaHasta = Number(src.horaHasta ?? base.horaHasta ?? HORA_HASTA_URGENTE_DEFAULT);
+  const enviarMensaje =
+    src.enviarMensaje === false || src.enviar_mensaje === false
+      ? false
+      : src.enviarMensaje === true ||
+          src.enviar_mensaje === true ||
+          (src.enviarMensaje == null &&
+            src.enviar_mensaje == null &&
+            base.enviarMensaje !== false);
   return {
     activo: src.activo === true || (src.activo == null && base.activo === true),
     webhookUrl: url,
@@ -193,10 +225,16 @@ export function normalizarAvisoUrgente(raw = {}, previo = {}) {
     contactos,
     contactosLlamada: contactos,
     contactosDm,
+    numeroRespaldo: respaldos[0]?.telefono || '',
+    numerosRespaldo: respaldos.map((c) => c.telefono),
     margenC: Number.isFinite(margen) ? Math.min(20, Math.max(0, margen)) : MARGEN_URGENTE_DEFAULT_C,
     duracionSeg: Number.isFinite(duracion)
-      ? Math.min(120, Math.max(10, Math.round(duracion)))
+      ? Math.min(300, Math.max(10, Math.round(duracion)))
       : DURACION_LLAMADA_DEFAULT_SEG,
+    timbreSeg: Number.isFinite(timbre)
+      ? Math.min(90, Math.max(10, Math.round(timbre)))
+      : TIMBRE_LLAMADA_DEFAULT_SEG,
+    enviarMensaje,
     horaDesde:
       Number.isInteger(horaDesde) && horaDesde >= 0 && horaDesde <= 23
         ? horaDesde
@@ -251,13 +289,17 @@ export function numerosParaWebhook(lista) {
     .filter(Boolean);
 }
 
-export function tocaEvaluarUrgente(envio, { horas, umbralHoras, now = new Date() } = {}) {
+export function tocaEvaluarUrgente(envio, { umbralHoras, now = new Date() } = {}) {
   if (!envio || typeof envio !== 'object') return false;
+  if (envio.abierto === false) return false;
   if (envio.avisoUrgentePendiente) return true;
   const count = Number(envio.avisosUrgentesCount) || 0;
-  const umbralPrimera = horasPrimeraLlamada(umbralHoras);
   if (count === 0) {
-    return Number.isFinite(Number(horas)) && Number(horas) >= umbralPrimera;
+    // 1ª llamada: recién después del primer aviso al grupo + umbral (ej. 2 h).
+    const primer = Date.parse(envio.primerAvisoAt || envio.at || '');
+    if (!Number.isFinite(primer)) return false;
+    const esperaMs = horasTrasPrimerAvisoGrupo(umbralHoras) * MS_HORA;
+    return now.getTime() - primer >= esperaMs;
   }
   const ultimo = Date.parse(envio.avisoUrgenteUltimoAt || envio.avisoUrgenteAt || '');
   if (!Number.isFinite(ultimo)) return true;
@@ -267,6 +309,7 @@ export function tocaEvaluarUrgente(envio, { horas, umbralHoras, now = new Date()
 
 /**
  * Decide si corresponde primera llamada o amable recordatorio N.
+ * La 1ª llamada exige: ya hubo aviso al grupo y pasaron `umbralHoras` desde ese aviso.
  */
 export function debeAvisarUrgente({
   cfg,
@@ -277,6 +320,8 @@ export function debeAvisarUrgente({
   avisosUrgentesCount = 0,
   avisoUrgenteUltimoAt = null,
   avisoUrgenteAt = null,
+  /** ISO del primer aviso al grupo (envio.at) */
+  primerAvisoGrupoAt = null,
   now = new Date(),
 } = {}) {
   const au = normalizarAvisoUrgente(cfg?.avisoUrgente);
@@ -311,17 +356,30 @@ export function debeAvisarUrgente({
   }
 
   const count = Number(avisosUrgentesCount) || 0;
-  const umbralPrimera = horasPrimeraLlamada(umbralHoras);
+  const esperaTrasGrupoH = horasTrasPrimerAvisoGrupo(umbralHoras);
   const h = Number(horas);
 
   let tipo = 'primera';
   let numeroRecordatorio = 0;
 
   if (count === 0) {
-    if (!Number.isFinite(h) || h < umbralPrimera) {
+    const primer = Date.parse(primerAvisoGrupoAt || '');
+    if (!Number.isFinite(primer)) {
       return {
         si: false,
-        motivo: `aún no llegan ${umbralPrimera} h para la primera llamada (umbral grupo ${umbralHoras} h × 2)`,
+        motivo: 'aún no hubo primer aviso al grupo; la llamada urgente espera ese aviso + umbral',
+        au,
+        banda,
+        distanciaUrgente,
+      };
+    }
+    const esperaMs = esperaTrasGrupoH * MS_HORA;
+    const transcurrido = now.getTime() - primer;
+    if (transcurrido < esperaMs) {
+      const faltaMin = Math.ceil((esperaMs - transcurrido) / 60000);
+      return {
+        si: false,
+        motivo: `faltan ~${faltaMin} min tras el primer aviso al grupo (se requieren ${esperaTrasGrupoH} h)`,
         au,
         banda,
         distanciaUrgente,
@@ -364,7 +422,7 @@ export function debeAvisarUrgente({
     numeroRecordatorio,
     motivo:
       tipo === 'primera'
-        ? `primera llamada a las ${Math.round(h * 10) / 10} h (${motivoGrave})`
+        ? `primera llamada: ${esperaTrasGrupoH} h tras aviso al grupo${Number.isFinite(h) ? ` (evento ~${Math.round(h * 10) / 10} h)` : ''} · ${motivoGrave}`
         : `amable recordatorio ${numeroRecordatorio} (${motivoGrave})`,
     au,
     banda,
@@ -398,16 +456,50 @@ export async function postWebhook(au, body) {
   }
 }
 
+function payloadLlamadaApi(au, { mensaje, numeros, numeroRespaldo = null } = {}) {
+  const nums = (Array.isArray(numeros) ? numeros : [numeros])
+    .map((n) => numeroParaWebhook(n))
+    .filter(Boolean);
+  const payload = {
+    mensaje: String(mensaje || '').trim(),
+    numeros: nums,
+    duracion_seg: au.duracionSeg ?? DURACION_LLAMADA_DEFAULT_SEG,
+    timbre_seg: au.timbreSeg ?? TIMBRE_LLAMADA_DEFAULT_SEG,
+    enviar_mensaje: au.enviarMensaje !== false,
+  };
+  const respaldo =
+    numeroParaWebhook(numeroRespaldo) ||
+    numeroParaWebhook(au.numeroRespaldo) ||
+    (au.numerosRespaldo || []).map(numeroParaWebhook).find(Boolean) ||
+    null;
+  if (respaldo) payload.numero_respaldo = respaldo;
+  return payload;
+}
+
 export async function postWebhookContactos(
   au,
-  { mensajeBase, kind, nombreEquipo, horas, tipo, numeroRecordatorio, meta = {} } = {}
+  {
+    mensajeBase,
+    kind,
+    nombreEquipo,
+    horas,
+    tipo,
+    numeroRecordatorio,
+    /** Si se pasa, ignora contactos registrados (demo a número aparte). */
+    contactosOverride = null,
+    numeroRespaldoOverride = null,
+  } = {}
 ) {
-  const todos = au.contactos?.length
-    ? au.contactos
-    : au.contactosLlamada?.length
-      ? au.contactosLlamada
-      : listaContactos(au.telefonosLlamada);
-  const contactos = todos.filter((c) => contactoAplicaAKind(c, kind));
+  const todos = Array.isArray(contactosOverride)
+    ? listaContactos(contactosOverride)
+    : au.contactos?.length
+      ? au.contactos
+      : au.contactosLlamada?.length
+        ? au.contactosLlamada
+        : listaContactos(au.telefonosLlamada);
+  const contactos = Array.isArray(contactosOverride)
+    ? todos
+    : todos.filter((c) => contactoAplicaAKind(c, kind));
   if (!contactos.length) {
     return { ok: false, error: 'sin contactos para este tipo de evento', detalle: [] };
   }
@@ -430,17 +522,11 @@ export async function postWebhookContactos(
     if (c.nombre && !/^hola\s/i.test(mensajeFinal)) {
       mensajeFinal = `Hola ${c.nombre}. ${mensajeFinal}`;
     }
-    const payload = {
+    const payload = payloadLlamadaApi(au, {
       mensaje: mensajeFinal,
       numeros: [num],
-      duracion_seg: au.duracionSeg,
-      meta: {
-        ...meta,
-        contacto: c.nombre || null,
-        telefono: c.telefono,
-        alcance: c.alcance,
-      },
-    };
+      numeroRespaldo: numeroRespaldoOverride,
+    });
     const r = await postWebhook(au, payload);
     detalle.push({
       nombre: c.nombre || null,
@@ -448,6 +534,7 @@ export async function postWebhookContactos(
       alcance: c.alcance,
       numero: num,
       mensaje: mensajeFinal,
+      payload,
       ...r,
     });
     if (r.ok) okAlguno = true;
@@ -652,7 +739,12 @@ export async function probarAvisoUrgenteCompleto({
   contactos = null,
   contactosLlamada = null,
   contactosDm = null,
+  /** Demo: número(s) aparte de los registrados. */
+  demoContactos = null,
+  numeroRespaldo = null,
   duracionSeg = null,
+  timbreSeg = null,
+  enviarMensaje = null,
   equipo,
   nombre,
   kind,
@@ -665,6 +757,8 @@ export async function probarAvisoUrgenteCompleto({
   codigo = null,
   tipo = 'primera',
   numeroRecordatorio = 0,
+  /** Si true, no envía DM de gráfica (solo prueba la API de llamadas). */
+  soloLlamada = false,
 } = {}) {
   const au = normalizarAvisoUrgente({
     ...auRaw,
@@ -673,7 +767,10 @@ export async function probarAvisoUrgenteCompleto({
     contactosDm: contactosDm ?? auRaw?.contactosDm,
     telefonosLlamada: telefonosLlamada ?? auRaw?.telefonosLlamada,
     telefonosDm: telefonosDm ?? auRaw?.telefonosDm,
+    numeroRespaldo: numeroRespaldo ?? auRaw?.numeroRespaldo,
     duracionSeg: duracionSeg ?? auRaw?.duracionSeg,
+    timbreSeg: timbreSeg ?? auRaw?.timbreSeg,
+    enviarMensaje: enviarMensaje ?? auRaw?.enviarMensaje,
   });
   if (!au.webhookUrl) {
     const error = new Error('Indique la URL del webhook.');
@@ -696,8 +793,9 @@ export async function probarAvisoUrgenteCompleto({
     error.status = 400;
     throw error;
   }
-  if (!au.contactos.length) {
-    const error = new Error('Indique al menos un contacto/número para la API de llamadas.');
+  const override = demoContactos ? listaContactos(demoContactos) : null;
+  if (!(override?.length || au.contactos.length)) {
+    const error = new Error('Indique al menos un número para la API de llamadas.');
     error.status = 400;
     throw error;
   }
@@ -708,35 +806,34 @@ export async function probarAvisoUrgenteCompleto({
     horas,
     tipo,
     numeroRecordatorio,
-    meta: {
-      demo: true,
-      imei,
-      rowKey,
-      codigo,
-      nombre: nombreAudio,
+    contactosOverride: override,
+    numeroRespaldoOverride: numeroRespaldo,
+  });
+  let dm = { ok: true, enviados: [], error: null };
+  if (!soloLlamada) {
+    const relatoDm = [
+      `Hay un problema de *${etiquetaKind(kindOk)}* en el equipo *${nombreAudio}*.`,
+      Number.isFinite(Number(horas))
+        ? `Lleva aprox. *${Math.round(Number(horas) * 10) / 10} h*.`
+        : '',
+      'Le enviamos la telemetría de las últimas 12 horas por este chat.',
+      caja?.ret != null ? `Retorno ${caja.ret.toFixed(1)} °C.` : '',
+      `Grupo: ${grupoNombre || '—'}.`,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    dm = await enviarDmANumeros({
+      contactos: override?.length
+        ? override
+        : au.contactosDm.length
+          ? au.contactosDm
+          : au.contactos,
+      equipo,
       kind: kindOk,
-      grupo: grupoNombre,
-      at: new Date().toISOString(),
-    },
-  });
-  const relatoDm = [
-    `Hay un problema de *${etiquetaKind(kindOk)}* en el equipo *${nombreAudio}*.`,
-    Number.isFinite(Number(horas))
-      ? `Lleva aprox. *${Math.round(Number(horas) * 10) / 10} h*.`
-      : '',
-    'Le enviamos la telemetría de las últimas 12 horas por este chat.',
-    caja?.ret != null ? `Retorno ${caja.ret.toFixed(1)} °C.` : '',
-    `Grupo: ${grupoNombre || '—'}.`,
-  ]
-    .filter(Boolean)
-    .join(' ');
-  const dm = await enviarDmANumeros({
-    contactos: au.contactosDm.length ? au.contactosDm : au.contactos,
-    equipo,
-    kind: kindOk,
-    nombre,
-    relato: relatoDm,
-  });
+      nombre,
+      relato: relatoDm,
+    });
+  }
   const mensajeHist = (webhook.mensajes && webhook.mensajes[0]) || mensajeBase;
   const hist = registrarHistorialAvisoUrgente({
     origen: 'demo',
@@ -753,6 +850,7 @@ export async function probarAvisoUrgenteCompleto({
     mensaje: mensajeHist,
     mensajes: webhook.mensajes || [mensajeHist],
     numerosLlamada: webhook.numeros || [],
+    numeroRespaldo: au.numeroRespaldo || null,
     contactosLlamada: (webhook.detalle || []).map((d) => ({
       nombre: d.nombre,
       telefono: d.telefono,
@@ -760,6 +858,7 @@ export async function probarAvisoUrgenteCompleto({
     })),
     numerosDm: dm.enviados || [],
     duracionSeg: au.duracionSeg,
+    timbreSeg: au.timbreSeg,
     webhookOk: webhook.ok === true,
     webhookError: webhook.ok ? null : webhook.error || null,
     dmOk: dm.ok === true,

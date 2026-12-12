@@ -1131,15 +1131,18 @@ async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kin
   }
   const caja = cajaDe(dispositivo);
   const claveEnvio = `${cfg.jid}|${rowKey}|${kind}`;
+  const isoAviso = now.toISOString();
   avisos.enviados[claveEnvio] = {
-    at: now.toISOString(),
+    at: isoAviso,
+    /** Marca del primer aviso al grupo; la 1ª llamada urgente espera umbral horas desde aquí. */
+    primerAvisoAt: isoAviso,
     abierto: true,
     since,
     horas,
     menciones,
     nombre,
-    ultimoAvisoAt: now.toISOString(),
-    ultimaGraficaAt: now.toISOString(),
+    ultimoAvisoAt: isoAviso,
+    ultimaGraficaAt: isoAviso,
     esperas: 0,
     proximaRevision: null,
     silencioHasta: null,
@@ -1151,6 +1154,7 @@ async function publicarAlertaDeCola({ cfg, dispositivo, indice, now, avisos, kin
     distanciaEspera: null,
     borde: caja.borde,
     mensajeId: null,
+    avisosUrgentesCount: 0,
   };
   avisos.abiertos[rowKey] = kind;
   await registrarSeguimientoAlerta({
@@ -1259,6 +1263,8 @@ async function publicarSeguimiento({ cfg, dispositivo, indice, now, avisos, kind
     previo.silencioCumplido = previo.silencioHasta;
     previo.silencioHasta = null;
   }
+  // No mover la marca del primer aviso al grupo (reloj de la 1ª llamada urgente).
+  if (!previo.primerAvisoAt) previo.primerAvisoAt = previo.at || now.toISOString();
   previo.at = now.toISOString();
   previo.ultimoAvisoAt = now.toISOString();
   previo.esperas = 0;
@@ -1709,6 +1715,10 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
             : null;
         const procesarUrgente = () => {
           if (!cfg?.avisoUrgente?.activo) return { si: false };
+          if (!previoEnvio.primerAvisoAt && previoEnvio.at) {
+            previoEnvio.primerAvisoAt = previoEnvio.at;
+            cambio = true;
+          }
           const evalUrgente = debeAvisarUrgente({
             cfg,
             kind: condicion.kind,
@@ -1718,6 +1728,7 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
             avisosUrgentesCount: Number(previoEnvio.avisosUrgentesCount) || 0,
             avisoUrgenteAt: previoEnvio.avisoUrgenteAt || null,
             avisoUrgenteUltimoAt: previoEnvio.avisoUrgenteUltimoAt || null,
+            primerAvisoGrupoAt: previoEnvio.primerAvisoAt || previoEnvio.at || null,
             now,
           });
           const nombreBase =
@@ -1852,10 +1863,9 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
           }
         }
 
-        // Llamadas urgentes: primera a umbral×2 h; recordatorios amables con cadencia propia.
+        // Llamadas urgentes: 1ª = umbral h después del primer aviso al grupo; luego recordatorios.
         if (
           tocaEvaluarUrgente(previoEnvio, {
-            horas: horasUrg,
             umbralHoras: umbralEq,
             now,
           })
@@ -2954,7 +2964,12 @@ export async function demoAvisoUrgenteGrupo({
   contactos = null,
   contactosLlamada = null,
   contactosDm = null,
+  demoContactos = null,
+  numeroRespaldo = null,
   duracionSeg = null,
+  timbreSeg = null,
+  enviarMensaje = null,
+  soloLlamada = false,
   tipo = 'primera',
   numeroRecordatorio = 0,
 } = {}) {
@@ -3012,7 +3027,12 @@ export async function demoAvisoUrgenteGrupo({
     contactos: contactos || contactosLlamada,
     contactosLlamada,
     contactosDm,
+    demoContactos,
+    numeroRespaldo,
     duracionSeg,
+    timbreSeg,
+    enviarMensaje,
+    soloLlamada,
     equipo,
     nombre,
     kind,

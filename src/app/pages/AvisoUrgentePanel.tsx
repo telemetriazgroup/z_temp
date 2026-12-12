@@ -27,8 +27,12 @@ type GrupoWa = {
     contactos?: ContactoAu[];
     contactosLlamada?: ContactoAu[];
     contactosDm?: ContactoAu[];
+    numeroRespaldo?: string;
+    numerosRespaldo?: string[];
     margenC?: number;
     duracionSeg?: number;
+    timbreSeg?: number;
+    enviarMensaje?: boolean;
     horaDesde?: number;
     horaHasta?: number;
   };
@@ -98,12 +102,17 @@ function momento(iso: string | null | undefined): string {
 function nombreParaAudio(value: string): string {
   const limpio = String(value || '')
     .replace(/\bZGRU\w*/gi, ' ')
+    .replace(/\bMMAU\w*/gi, ' ')
     .replace(/\b4G\b/gi, ' ')
+    .replace(/\bS\.?\s*A\.?\b/gi, ' ')
     .replace(/\b9\d+\b/g, ' ')
     .replace(/\b100\d*\b/g, ' ')
     .replace(/[|/]+/g, ' ')
+    .replace(/\.(?=\s|$)/g, ' ')
+    .replace(/\s*\.\s*/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim()
+    .replace(/^[\s.]+|[\s.]+$/g, '');
   return limpio || 'el equipo';
 }
 
@@ -142,6 +151,9 @@ function patchAu(
     telefonosDm: [],
     margenC: 3,
     duracionSeg: 30,
+    timbreSeg: 30,
+    enviarMensaje: true,
+    numeroRespaldo: '',
     horaDesde: 6,
     horaHasta: 23,
     ...(grupo.avisoUrgente || {}),
@@ -189,8 +201,13 @@ export function AvisoUrgentePanel({
   const [demoRowKey, setDemoRowKey] = useState('');
   const [demoMensaje, setDemoMensaje] = useState('');
   const [demoSeg, setDemoSeg] = useState(30);
+  const [demoTimbre, setDemoTimbre] = useState(30);
   const [demoTipo, setDemoTipo] = useState<'primera' | 'recordatorio'>('primera');
   const [demoRecN, setDemoRecN] = useState(1);
+  const [demoNombre, setDemoNombre] = useState('');
+  const [demoNumero, setDemoNumero] = useState('');
+  const [demoRespaldo, setDemoRespaldo] = useState('');
+  const [demoSoloLlamada, setDemoSoloLlamada] = useState(false);
 
   const mapaNombres = useMemo(() => {
     const m = new Map<string, string>();
@@ -238,10 +255,15 @@ export function AvisoUrgentePanel({
   useEffect(() => {
     if (!grupo) return;
     setDemoSeg(grupo.avisoUrgente?.duracionSeg ?? 30);
+    setDemoTimbre(grupo.avisoUrgente?.timbreSeg ?? 30);
+    setDemoRespaldo(grupo.avisoUrgente?.numeroRespaldo || '');
     setDemoRowKey('');
     setDemoMensaje('');
+    setDemoNombre('');
+    setDemoNumero('');
     setDemoTipo('primera');
     setDemoRecN(1);
+    setDemoSoloLlamada(false);
   }, [grupo?.jid]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function actualizarAu(patch: Partial<NonNullable<GrupoWa['avisoUrgente']>>) {
@@ -284,12 +306,16 @@ export function AvisoUrgentePanel({
       toast.error('Seleccione un equipo del grupo');
       return;
     }
-    if (!contactos.length) {
-      toast.error('Configure al menos un contacto con número');
+    const numDemo = demoNumero.replace(/[^\d]/g, '');
+    if (!numDemo && !contactos.some((c) => (c.telefono || '').replace(/\D/g, '').length >= 8)) {
+      toast.error('Indique un número de demo o configure contactos registrados');
       return;
     }
     setEnviando(true);
     try {
+      const demoContactos = numDemo
+        ? [{ nombre: demoNombre.trim(), telefono: numDemo, alcance: 'ambos' as Alcance }]
+        : undefined;
       const body = await api<{
         data: {
           mensaje?: string;
@@ -302,10 +328,13 @@ export function AvisoUrgentePanel({
           jid: grupo.jid,
           rowKey: demoRowKey,
           mensaje: demoMensaje.trim() || undefined,
-          contactos,
-          contactosLlamada: contactos,
-          contactosDm: contactos,
+          contactos: demoContactos ? undefined : contactos,
+          demoContactos,
+          numeroRespaldo: demoRespaldo.replace(/[^\d]/g, '') || undefined,
           duracionSeg: demoSeg,
+          timbreSeg: demoTimbre,
+          enviarMensaje: grupo.avisoUrgente?.enviarMensaje !== false,
+          soloLlamada: demoSoloLlamada,
           tipo: demoTipo,
           numeroRecordatorio: demoTipo === 'recordatorio' ? demoRecN : 0,
         }),
@@ -327,10 +356,10 @@ export function AvisoUrgentePanel({
       <section className="rounded-lg border p-4 space-y-2">
         <h2 className="font-semibold text-red-900">AVISO URGENTE</h2>
         <p className="text-sm text-muted-foreground max-w-3xl">
-          Primera llamada a las <span className="font-medium">2 × umbral</span> del grupo (ej. apagado{' '}
-          {umbralAp} h → llamada a las {umbralAp * 2} h). Luego amable recordatorio 1 a las +2 h y
-          cada hora (2, 3…). Fuera de rango usa la misma cadencia y el margen extendido. Cada
-          contacto elige si recibe apagado/cobertura, fuera de rango o ambos.
+          Primero el aviso al grupo (umbral). La <span className="font-medium">primera llamada</span>{' '}
+          recién a las <span className="font-medium">{umbralAp} h después de ese aviso</span> (ej.
+          apagado {umbralAp} h → grupo, luego +{umbralAp} h → llamada). Después amable recordatorio 1
+          a las +2 h y cada hora. Fuera de rango: misma cadencia + margen extendido.
         </p>
       </section>
 
@@ -457,7 +486,23 @@ export function AvisoUrgentePanel({
               </div>
             </div>
 
-            <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-4 max-w-3xl">
+            <label className="block text-xs max-w-sm">
+              Número de respaldo (si no contestan en 2 intentos)
+              <Input
+                className="mt-1 font-mono"
+                placeholder="929105967"
+                value={grupo.avisoUrgente?.numeroRespaldo || ''}
+                onChange={(e) =>
+                  actualizarAu({
+                    numeroRespaldo: e.target.value.replace(/[^\d]/g, ''),
+                    numerosRespaldo: e.target.value.replace(/[^\d]/g, '')
+                      ? [e.target.value.replace(/[^\d]/g, '')]
+                      : [],
+                  })
+                }
+              />
+            </label>
+            <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 max-w-5xl">
               <label className="text-xs">
                 Margen extendido (°C)
                 <Input
@@ -475,10 +520,21 @@ export function AvisoUrgentePanel({
                 <Input
                   type="number"
                   min={10}
-                  max={120}
+                  max={300}
                   className="mt-1"
                   value={grupo.avisoUrgente?.duracionSeg ?? 30}
                   onChange={(e) => actualizarAu({ duracionSeg: Number(e.target.value) })}
+                />
+              </label>
+              <label className="text-xs">
+                Timbre sin contestar (seg)
+                <Input
+                  type="number"
+                  min={10}
+                  max={90}
+                  className="mt-1"
+                  value={grupo.avisoUrgente?.timbreSeg ?? 30}
+                  onChange={(e) => actualizarAu({ timbreSeg: Number(e.target.value) })}
                 />
               </label>
               <label className="text-xs">
@@ -503,11 +559,20 @@ export function AvisoUrgentePanel({
                   onChange={(e) => actualizarAu({ horaHasta: Number(e.target.value) })}
                 />
               </label>
+              <label className="flex items-end gap-2 text-xs pb-2">
+                <input
+                  type="checkbox"
+                  checked={grupo.avisoUrgente?.enviarMensaje !== false}
+                  onChange={(e) => actualizarAu({ enviarMensaje: e.target.checked })}
+                />
+                Enviar texto WA tras llamada
+              </label>
             </div>
             <p className="text-[11px] text-muted-foreground">
               Umbrales del grupo: apagado {umbralAp} h · fuera de rango {umbralRg} h · sin cobertura{' '}
-              {grupo.umbralFueraLinea ?? 3} h → primera llamada a {umbralAp * 2} h / {umbralRg * 2} h
-              respectivamente.
+              {grupo.umbralFueraLinea ?? 3} h. Primera llamada = {umbralAp} h / {umbralRg} h{' '}
+              <span className="font-medium">después del primer aviso al grupo</span>, no al detectar
+              el evento.
             </p>
             <Button type="button" disabled={guardando} onClick={() => void guardarConfig()}>
               {guardando ? 'Guardando…' : 'Guardar aviso urgente'}
@@ -519,6 +584,11 @@ export function AvisoUrgentePanel({
       {grupo && (
         <section className="rounded-lg border border-dashed border-red-300 bg-red-50/30 p-4 space-y-3">
           <h3 className="font-semibold text-sm text-red-900">Demo</h3>
+          <p className="text-xs text-muted-foreground">
+            Puede probar con un <span className="font-medium">número aparte</span> (no tiene que ser
+            uno de los contactos guardados). Si deja el número vacío, usa los contactos
+            registrados.
+          </p>
           <label className="block text-xs">
             Equipo del grupo
             <select
@@ -528,10 +598,11 @@ export function AvisoUrgentePanel({
                 setDemoRowKey(e.target.value);
                 const eq = equiposGrupo.find((x) => x.rowKey === e.target.value);
                 if (eq) {
+                  const saludo = demoNombre.trim() ? `Hola ${demoNombre.trim()}. ` : '';
                   setDemoMensaje(
                     demoTipo === 'recordatorio'
-                      ? `Amable recordatorio ${demoRecN}. Evento (APAGADO) ${eq.labelAudio}. Revisar de inmediato.`
-                      : `Evento (APAGADO) ${eq.labelAudio}. Revisar de inmediato.`
+                      ? `${saludo}Amable recordatorio ${demoRecN}. Evento (APAGADO) ${eq.labelAudio}. Revisar de inmediato.`
+                      : `${saludo}Evento (APAGADO) ${eq.labelAudio}. Revisar de inmediato.`
                   );
                 }
               }}
@@ -544,7 +615,42 @@ export function AvisoUrgentePanel({
               ))}
             </select>
           </label>
-          <div className="grid gap-2 sm:grid-cols-2 max-w-md">
+          {demoRowKey && (
+            <p className="text-[11px] text-muted-foreground">
+              Nombre en audio:{' '}
+              <span className="font-medium text-foreground">
+                {equiposGrupo.find((x) => x.rowKey === demoRowKey)?.labelAudio || '—'}
+              </span>
+            </p>
+          )}
+          <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-4 max-w-4xl">
+            <label className="text-xs">
+              Nombre saludo (demo)
+              <Input
+                className="mt-1"
+                placeholder="Luis"
+                value={demoNombre}
+                onChange={(e) => setDemoNombre(e.target.value)}
+              />
+            </label>
+            <label className="text-xs">
+              Número a llamar (demo)
+              <Input
+                className="mt-1 font-mono"
+                placeholder="929467505"
+                value={demoNumero}
+                onChange={(e) => setDemoNumero(e.target.value)}
+              />
+            </label>
+            <label className="text-xs">
+              Número respaldo (demo)
+              <Input
+                className="mt-1 font-mono"
+                placeholder="929105967"
+                value={demoRespaldo}
+                onChange={(e) => setDemoRespaldo(e.target.value)}
+              />
+            </label>
             <label className="text-xs">
               Tipo de demo
               <select
@@ -556,41 +662,62 @@ export function AvisoUrgentePanel({
                 <option value="recordatorio">Amable recordatorio</option>
               </select>
             </label>
-            {demoTipo === 'recordatorio' && (
-              <label className="text-xs">
-                Nº recordatorio
-                <Input
-                  type="number"
-                  min={1}
-                  max={20}
-                  className="mt-1"
-                  value={demoRecN}
-                  onChange={(e) => setDemoRecN(Math.max(1, Number(e.target.value) || 1))}
-                />
-              </label>
-            )}
           </div>
+          {demoTipo === 'recordatorio' && (
+            <label className="text-xs max-w-[10rem] block">
+              Nº recordatorio
+              <Input
+                type="number"
+                min={1}
+                max={20}
+                className="mt-1"
+                value={demoRecN}
+                onChange={(e) => setDemoRecN(Math.max(1, Number(e.target.value) || 1))}
+              />
+            </label>
+          )}
           <label className="block text-xs">
-            Mensaje base (editable; se antepone Hola Nombre por contacto)
+            Mensaje (API / audio)
             <textarea
               className="mt-1 w-full min-h-[72px] rounded-md border bg-background px-2 py-1.5 text-sm"
               value={demoMensaje}
               onChange={(e) => setDemoMensaje(e.target.value)}
             />
           </label>
-          <label className="block text-xs max-w-[12rem]">
-            Tiempo (segundos)
-            <Input
-              type="number"
-              min={10}
-              max={120}
-              className="mt-1"
-              value={demoSeg}
-              onChange={(e) => setDemoSeg(Number(e.target.value) || 30)}
-            />
-          </label>
+          <div className="grid gap-2 sm:grid-cols-3 max-w-lg">
+            <label className="text-xs">
+              Duración (seg)
+              <Input
+                type="number"
+                min={10}
+                max={300}
+                className="mt-1"
+                value={demoSeg}
+                onChange={(e) => setDemoSeg(Number(e.target.value) || 30)}
+              />
+            </label>
+            <label className="text-xs">
+              Timbre (seg)
+              <Input
+                type="number"
+                min={10}
+                max={90}
+                className="mt-1"
+                value={demoTimbre}
+                onChange={(e) => setDemoTimbre(Number(e.target.value) || 30)}
+              />
+            </label>
+            <label className="flex items-end gap-2 text-xs pb-2">
+              <input
+                type="checkbox"
+                checked={demoSoloLlamada}
+                onChange={(e) => setDemoSoloLlamada(e.target.checked)}
+              />
+              Solo llamada (sin gráfica DM)
+            </label>
+          </div>
           <Button type="button" disabled={enviando || !demoRowKey} onClick={() => void enviarDemo()}>
-            {enviando ? 'Enviando demo…' : 'Ejecutar demo (llamada + telemetría DM)'}
+            {enviando ? 'Enviando demo…' : 'Ejecutar demo'}
           </Button>
         </section>
       )}
