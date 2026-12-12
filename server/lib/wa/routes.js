@@ -392,9 +392,12 @@ export function createWaRouter({ actorOf }) {
           mensaje: req.body?.mensaje,
           telefonosLlamada: req.body?.telefonosLlamada,
           telefonosDm: req.body?.telefonosDm,
+          contactos: req.body?.contactos,
           contactosLlamada: req.body?.contactosLlamada,
           contactosDm: req.body?.contactosDm,
           duracionSeg: req.body?.duracionSeg,
+          tipo: req.body?.tipo,
+          numeroRecordatorio: req.body?.numeroRecordatorio,
         });
         if (data.webhook && data.webhook.ok === false) {
           return res.status(502).json({

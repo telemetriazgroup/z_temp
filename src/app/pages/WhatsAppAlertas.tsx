@@ -75,8 +75,9 @@ type GrupoWa = {
     telefono?: string;
     telefonosLlamada?: string[];
     telefonosDm?: string[];
-    contactosLlamada?: { nombre?: string; telefono: string }[];
-    contactosDm?: { nombre?: string; telefono: string }[];
+    contactos?: { nombre?: string; telefono: string; alcance?: string }[];
+    contactosLlamada?: { nombre?: string; telefono: string; alcance?: string }[];
+    contactosDm?: { nombre?: string; telefono: string; alcance?: string }[];
     margenC?: number;
     duracionSeg?: number;
     horaDesde?: number;

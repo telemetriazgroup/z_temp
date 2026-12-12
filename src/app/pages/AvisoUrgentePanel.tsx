@@ -5,16 +5,18 @@ import { Input } from '../components/ui/input';
 
 const BASE = import.meta.env.VITE_CORREO_API_BASE ?? '/reefer/api/correo';
 
-type ContactoAu = { nombre?: string; telefono: string };
+type Alcance = 'ambos' | 'apagado' | 'fuera_rango';
+type ContactoAu = { nombre?: string; telefono: string; alcance?: Alcance };
 
-type ParticipanteWa = { jid: string; numero: string; nombre: string; admin: boolean };
 type GrupoWa = {
   jid: string;
   nombre: string;
   activo: boolean;
   rowKeys: string[];
   alertasAutomaticas?: string[];
-  participantes?: ParticipanteWa[];
+  umbralApagado?: number;
+  umbralFueraRango?: number;
+  umbralFueraLinea?: number;
   avisoUrgente?: {
     activo?: boolean;
     webhookUrl?: string;
@@ -22,6 +24,7 @@ type GrupoWa = {
     telefono?: string;
     telefonosLlamada?: string[];
     telefonosDm?: string[];
+    contactos?: ContactoAu[];
     contactosLlamada?: ContactoAu[];
     contactosDm?: ContactoAu[];
     margenC?: number;
@@ -37,10 +40,13 @@ type HistItem = {
   id: string;
   at: string;
   origen?: string;
+  tipo?: string;
+  numeroRecordatorio?: number;
   grupo?: string | null;
   nombre?: string | null;
   imei?: string | null;
   kind?: string | null;
+  horas?: number | null;
   mensaje?: string;
   mensajes?: string[];
   numerosLlamada?: string[];
@@ -89,7 +95,6 @@ function momento(iso: string | null | undefined): string {
   }).format(fecha);
 }
 
-/** Misma limpieza que el servidor: sin ZGRU / 4G / números 9… / 100… */
 function nombreParaAudio(value: string): string {
   const limpio = String(value || '')
     .replace(/\bZGRU\w*/gi, ' ')
@@ -102,38 +107,24 @@ function nombreParaAudio(value: string): string {
   return limpio || 'el equipo';
 }
 
-function textoContactos(lista: ContactoAu[] | undefined, legacyTels?: string[]): string {
-  const base =
-    lista && lista.length
-      ? lista
-      : (legacyTels || []).map((t) => ({ nombre: '', telefono: t }));
-  return base
-    .map((c) => (c.nombre ? `${c.nombre} ${c.telefono}` : c.telefono))
-    .join('\n');
+function etiquetaAlcance(a: Alcance | undefined): string {
+  if (a === 'apagado') return 'Apagado / sin cobertura';
+  if (a === 'fuera_rango') return 'Fuera de rango';
+  return 'Ambos';
 }
 
-function parseContactos(texto: string): ContactoAu[] {
-  const out: ContactoAu[] = [];
-  const vistos = new Set<string>();
-  for (const linea of String(texto || '').split(/\n+/)) {
-    const raw = linea.trim();
-    if (!raw) continue;
-    const m = raw.match(/^(?:([^0-9+]+?)[\s,:;\-]+)?([+0-9][0-9\s\-.]{6,})$/);
-    let nombre = '';
-    let telRaw = raw;
-    if (m) {
-      nombre = String(m[1] || '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 40);
-      telRaw = m[2];
-    }
-    const telefono = telRaw.replace(/[^\d]/g, '');
-    if (telefono.length < 8 || vistos.has(telefono)) continue;
-    vistos.add(telefono);
-    out.push({ nombre, telefono });
+function contactosDeAu(au: NonNullable<GrupoWa['avisoUrgente']> | undefined): ContactoAu[] {
+  if (!au) return [];
+  if (au.contactos?.length) return au.contactos.map((c) => ({ ...c, alcance: c.alcance || 'ambos' }));
+  if (au.contactosLlamada?.length) {
+    return au.contactosLlamada.map((c) => ({ ...c, alcance: c.alcance || 'ambos' }));
   }
-  return out;
+  const tels = au.telefonosLlamada?.length
+    ? au.telefonosLlamada
+    : au.telefono
+      ? [au.telefono]
+      : [];
+  return tels.map((t) => ({ nombre: '', telefono: t, alcance: 'ambos' as Alcance }));
 }
 
 function patchAu(
@@ -144,16 +135,36 @@ function patchAu(
     activo: false,
     webhookUrl: '',
     webhookKey: '',
-    telefonosLlamada: [],
-    telefonosDm: [],
+    contactos: [],
     contactosLlamada: [],
     contactosDm: [],
+    telefonosLlamada: [],
+    telefonosDm: [],
     margenC: 3,
     duracionSeg: 30,
     horaDesde: 6,
     horaHasta: 23,
     ...(grupo.avisoUrgente || {}),
     ...patch,
+  };
+}
+
+function syncContactos(lista: ContactoAu[]) {
+  const editables = lista.map((c) => ({
+    nombre: String(c.nombre || '')
+      .trim()
+      .slice(0, 40),
+    telefono: String(c.telefono || '').replace(/[^\d+]/g, ''),
+    alcance: (c.alcance || 'ambos') as Alcance,
+  }));
+  const validos = editables.filter((c) => c.telefono.replace(/\D/g, '').length >= 8);
+  return {
+    contactos: editables,
+    contactosLlamada: validos,
+    contactosDm: validos,
+    telefonosLlamada: validos.map((c) => c.telefono),
+    telefonosDm: validos.map((c) => c.telefono),
+    telefono: validos[0]?.telefono || '',
   };
 }
 
@@ -177,9 +188,9 @@ export function AvisoUrgentePanel({
 
   const [demoRowKey, setDemoRowKey] = useState('');
   const [demoMensaje, setDemoMensaje] = useState('');
-  const [demoLlamada, setDemoLlamada] = useState('');
-  const [demoDm, setDemoDm] = useState('');
   const [demoSeg, setDemoSeg] = useState(30);
+  const [demoTipo, setDemoTipo] = useState<'primera' | 'recordatorio'>('primera');
+  const [demoRecN, setDemoRecN] = useState(1);
 
   const mapaNombres = useMemo(() => {
     const m = new Map<string, string>();
@@ -199,6 +210,10 @@ export function AvisoUrgentePanel({
       labelAudio: nombreParaAudio(mapaNombres.get(k) || k),
     }));
   }, [grupo, mapaNombres]);
+
+  const contactos = contactosDeAu(grupo?.avisoUrgente);
+  const umbralAp = grupo?.umbralApagado ?? 2;
+  const umbralRg = grupo?.umbralFueraRango ?? 2;
 
   const cargarHist = useCallback(async () => {
     setCargandoHist(true);
@@ -222,27 +237,26 @@ export function AvisoUrgentePanel({
 
   useEffect(() => {
     if (!grupo) return;
-    const au = grupo.avisoUrgente || {};
-    setDemoLlamada(
-      textoContactos(
-        au.contactosLlamada,
-        au.telefonosLlamada?.length
-          ? au.telefonosLlamada
-          : au.telefono
-            ? [au.telefono]
-            : []
-      )
-    );
-    setDemoDm(
-      textoContactos(
-        au.contactosDm,
-        au.telefonosDm?.length ? au.telefonosDm : au.telefonosLlamada || []
-      )
-    );
-    setDemoSeg(au.duracionSeg ?? 30);
+    setDemoSeg(grupo.avisoUrgente?.duracionSeg ?? 30);
     setDemoRowKey('');
     setDemoMensaje('');
+    setDemoTipo('primera');
+    setDemoRecN(1);
   }, [grupo?.jid]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function actualizarAu(patch: Partial<NonNullable<GrupoWa['avisoUrgente']>>) {
+    if (!grupo) return;
+    onGruposChange(grupo.jid, { avisoUrgente: patchAu(grupo, patch) });
+  }
+
+  function setContactos(next: ContactoAu[]) {
+    actualizarAu(syncContactos(next));
+  }
+
+  function patchContacto(i: number, patch: Partial<ContactoAu>) {
+    const next = contactos.map((c, idx) => (idx === i ? { ...c, ...patch } : c));
+    setContactos(next);
+  }
 
   async function guardarConfig() {
     if (!grupo) return;
@@ -270,20 +284,17 @@ export function AvisoUrgentePanel({
       toast.error('Seleccione un equipo del grupo');
       return;
     }
-    const contactosLlamada = parseContactos(demoLlamada);
-    if (!contactosLlamada.length) {
-      toast.error('Indique al menos un contacto (ej. Luis 929467505)');
+    if (!contactos.length) {
+      toast.error('Configure al menos un contacto con número');
       return;
     }
     setEnviando(true);
     try {
-      const contactosDm = parseContactos(demoDm);
       const body = await api<{
         data: {
           mensaje?: string;
           webhook?: { ok?: boolean };
           dm?: { enviados?: string[] };
-          historialId?: string;
         };
       }>('/aviso-urgente/demo', {
         method: 'POST',
@@ -291,15 +302,16 @@ export function AvisoUrgentePanel({
           jid: grupo.jid,
           rowKey: demoRowKey,
           mensaje: demoMensaje.trim() || undefined,
-          contactosLlamada,
-          contactosDm: contactosDm.length ? contactosDm : contactosLlamada,
-          telefonosLlamada: contactosLlamada.map((c) => c.telefono),
-          telefonosDm: (contactosDm.length ? contactosDm : contactosLlamada).map((c) => c.telefono),
+          contactos,
+          contactosLlamada: contactos,
+          contactosDm: contactos,
           duracionSeg: demoSeg,
+          tipo: demoTipo,
+          numeroRecordatorio: demoTipo === 'recordatorio' ? demoRecN : 0,
         }),
       });
       toast.success(
-        `Demo OK · llamada + DM${body.data?.dm?.enviados?.length ? ` a ${body.data.dm.enviados.join(', ')}` : ''}`
+        `Demo OK${body.data?.dm?.enviados?.length ? ` · DM ${body.data.dm.enviados.join(', ')}` : ''}`
       );
       await cargarHist();
     } catch (e) {
@@ -310,36 +322,15 @@ export function AvisoUrgentePanel({
     }
   }
 
-  function actualizarAu(patch: Partial<NonNullable<GrupoWa['avisoUrgente']>>) {
-    if (!grupo) return;
-    onGruposChange(grupo.jid, { avisoUrgente: patchAu(grupo, patch) });
-  }
-
-  function guardarContactosLlamada(texto: string) {
-    const contactos = parseContactos(texto);
-    actualizarAu({
-      contactosLlamada: contactos,
-      telefonosLlamada: contactos.map((c) => c.telefono),
-      telefono: contactos[0]?.telefono || '',
-    });
-  }
-
-  function guardarContactosDm(texto: string) {
-    const contactos = parseContactos(texto);
-    actualizarAu({
-      contactosDm: contactos,
-      telefonosDm: contactos.map((c) => c.telefono),
-    });
-  }
-
   return (
     <div className="space-y-4">
       <section className="rounded-lg border p-4 space-y-2">
         <h2 className="font-semibold text-red-900">AVISO URGENTE</h2>
         <p className="text-sm text-muted-foreground max-w-3xl">
-          El audio usa nombre limpio del equipo (sin ZGRU ni códigos 9…/100…) y saluda por nombre
-          (Luis, Mario…). Fuera del horario configurado no se llama: se espera a la ventana y se
-          revalida si el evento sigue activo.
+          Primera llamada a las <span className="font-medium">2 × umbral</span> del grupo (ej. apagado{' '}
+          {umbralAp} h → llamada a las {umbralAp * 2} h). Luego amable recordatorio 1 a las +2 h y
+          cada hora (2, 3…). Fuera de rango usa la misma cadencia y el margen extendido. Cada
+          contacto elige si recibe apagado/cobertura, fuera de rango o ambos.
         </p>
       </section>
 
@@ -359,11 +350,6 @@ export function AvisoUrgentePanel({
             ))}
           </select>
         </label>
-        {activos.length === 0 && (
-          <p className="text-sm text-amber-700">
-            No hay grupos con alertas activas. Actívelos en la pestaña Configuración.
-          </p>
-        )}
 
         {grupo && (
           <>
@@ -373,13 +359,12 @@ export function AvisoUrgentePanel({
                 checked={grupo.avisoUrgente?.activo === true}
                 onChange={(e) => actualizarAu({ activo: e.target.checked })}
               />
-              Activar disparo automático en seguimientos graves
+              Activar disparo automático de llamadas urgentes
             </label>
             <label className="block text-xs">
               URL del webhook (API de llamadas)
               <Input
                 className="mt-1 font-mono text-xs"
-                placeholder="https://api2.cursor.sh/automations/webhook/…"
                 value={grupo.avisoUrgente?.webhookUrl || ''}
                 onChange={(e) => actualizarAu({ webhookUrl: e.target.value })}
               />
@@ -394,36 +379,84 @@ export function AvisoUrgentePanel({
                 onChange={(e) => actualizarAu({ webhookKey: e.target.value })}
               />
             </label>
-            <div className="grid gap-3 md:grid-cols-2">
-              <label className="block text-xs">
-                Contactos llamada — nombre y número (uno por línea)
-                <textarea
-                  className="mt-1 w-full min-h-[88px] rounded-md border bg-background px-2 py-1.5 font-mono text-xs"
-                  placeholder={'Luis 929467505\nMario 987654321'}
-                  value={textoContactos(
-                    grupo.avisoUrgente?.contactosLlamada,
-                    grupo.avisoUrgente?.telefonosLlamada?.length
-                      ? grupo.avisoUrgente.telefonosLlamada
-                      : grupo.avisoUrgente?.telefono
-                        ? [grupo.avisoUrgente.telefono]
-                        : []
-                  )}
-                  onChange={(e) => guardarContactosLlamada(e.target.value)}
-                />
-              </label>
-              <label className="block text-xs">
-                Contactos WhatsApp DM gráfica/datos (uno por línea)
-                <textarea
-                  className="mt-1 w-full min-h-[88px] rounded-md border bg-background px-2 py-1.5 font-mono text-xs"
-                  placeholder={'Luis 929467505\nMario 987654321'}
-                  value={textoContactos(
-                    grupo.avisoUrgente?.contactosDm,
-                    grupo.avisoUrgente?.telefonosDm
-                  )}
-                  onChange={(e) => guardarContactosDm(e.target.value)}
-                />
-              </label>
+
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-medium">Contactos (llamada + gráfica DM)</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    setContactos([
+                      ...contactos,
+                      { nombre: '', telefono: '', alcance: 'ambos' },
+                    ])
+                  }
+                >
+                  Agregar contacto
+                </Button>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Nombre opcional para el saludo («Hola Luis…»). Alcance: a quién avisar según el tipo
+                de evento.
+              </p>
+              {contactos.length === 0 && (
+                <p className="text-xs text-amber-700">Aún no hay contactos. Agregue al menos uno.</p>
+              )}
+              <div className="space-y-2">
+                {contactos.map((c, i) => (
+                  <div
+                    key={`${c.telefono}-${i}`}
+                    className="grid gap-2 rounded-md border bg-muted/20 p-2 sm:grid-cols-[minmax(0,8rem)_minmax(0,10rem)_minmax(0,1fr)_auto]"
+                  >
+                    <label className="text-[11px]">
+                      Nombre
+                      <Input
+                        className="mt-0.5 h-8"
+                        placeholder="Luis"
+                        value={c.nombre || ''}
+                        onChange={(e) => patchContacto(i, { nombre: e.target.value })}
+                      />
+                    </label>
+                    <label className="text-[11px]">
+                      Número
+                      <Input
+                        className="mt-0.5 h-8 font-mono"
+                        placeholder="929467505"
+                        value={c.telefono}
+                        onChange={(e) => patchContacto(i, { telefono: e.target.value })}
+                      />
+                    </label>
+                    <label className="text-[11px]">
+                      Avisa por
+                      <select
+                        className="mt-0.5 block h-8 w-full rounded-md border bg-background px-2 text-sm"
+                        value={c.alcance || 'ambos'}
+                        onChange={(e) =>
+                          patchContacto(i, { alcance: e.target.value as Alcance })
+                        }
+                      >
+                        <option value="ambos">Ambos (rango + apagado/cobertura)</option>
+                        <option value="apagado">Solo apagado / sin cobertura</option>
+                        <option value="fuera_rango">Solo fuera de rango</option>
+                      </select>
+                    </label>
+                    <div className="flex items-end">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setContactos(contactos.filter((_, j) => j !== i))}
+                      >
+                        Quitar
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
+
             <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-4 max-w-3xl">
               <label className="text-xs">
                 Margen extendido (°C)
@@ -472,10 +505,9 @@ export function AvisoUrgentePanel({
               </label>
             </div>
             <p className="text-[11px] text-muted-foreground">
-              Ejemplo audio: «Hola Luis. Evento (APAGADO) DONOFRIO HELADOS S.A. METRO SAN MIGUEL.
-              Revisar de inmediato.» Fuera de {grupo.avisoUrgente?.horaDesde ?? 6}:00–
-              {grupo.avisoUrgente?.horaHasta ?? 23}:00 no se llama; al abrir horario se revalida el
-              seguimiento del equipo.
+              Umbrales del grupo: apagado {umbralAp} h · fuera de rango {umbralRg} h · sin cobertura{' '}
+              {grupo.umbralFueraLinea ?? 3} h → primera llamada a {umbralAp * 2} h / {umbralRg * 2} h
+              respectivamente.
             </p>
             <Button type="button" disabled={guardando} onClick={() => void guardarConfig()}>
               {guardando ? 'Guardando…' : 'Guardar aviso urgente'}
@@ -487,10 +519,6 @@ export function AvisoUrgentePanel({
       {grupo && (
         <section className="rounded-lg border border-dashed border-red-300 bg-red-50/30 p-4 space-y-3">
           <h3 className="font-semibold text-sm text-red-900">Demo</h3>
-          <p className="text-xs text-muted-foreground">
-            Elija un equipo. El mensaje se arma sin ZGRU ni códigos; cada contacto recibe «Hola
-            Nombre…». La gráfica/datos van por DM.
-          </p>
           <label className="block text-xs">
             Equipo del grupo
             <select
@@ -500,7 +528,11 @@ export function AvisoUrgentePanel({
                 setDemoRowKey(e.target.value);
                 const eq = equiposGrupo.find((x) => x.rowKey === e.target.value);
                 if (eq) {
-                  setDemoMensaje(`Evento (FUERA DE RANGO) ${eq.labelAudio}. Revisar de inmediato.`);
+                  setDemoMensaje(
+                    demoTipo === 'recordatorio'
+                      ? `Amable recordatorio ${demoRecN}. Evento (APAGADO) ${eq.labelAudio}. Revisar de inmediato.`
+                      : `Evento (APAGADO) ${eq.labelAudio}. Revisar de inmediato.`
+                  );
                 }
               }}
             >
@@ -512,43 +544,40 @@ export function AvisoUrgentePanel({
               ))}
             </select>
           </label>
-          {demoRowKey && (
-            <p className="text-[11px] text-muted-foreground">
-              Nombre en audio:{' '}
-              <span className="font-medium text-foreground">
-                {equiposGrupo.find((x) => x.rowKey === demoRowKey)?.labelAudio || '—'}
-              </span>
-            </p>
-          )}
+          <div className="grid gap-2 sm:grid-cols-2 max-w-md">
+            <label className="text-xs">
+              Tipo de demo
+              <select
+                className="mt-1 block h-9 w-full rounded-md border bg-background px-2 text-sm"
+                value={demoTipo}
+                onChange={(e) => setDemoTipo(e.target.value as 'primera' | 'recordatorio')}
+              >
+                <option value="primera">Primera llamada</option>
+                <option value="recordatorio">Amable recordatorio</option>
+              </select>
+            </label>
+            {demoTipo === 'recordatorio' && (
+              <label className="text-xs">
+                Nº recordatorio
+                <Input
+                  type="number"
+                  min={1}
+                  max={20}
+                  className="mt-1"
+                  value={demoRecN}
+                  onChange={(e) => setDemoRecN(Math.max(1, Number(e.target.value) || 1))}
+                />
+              </label>
+            )}
+          </div>
           <label className="block text-xs">
-            Mensaje base para el audio / API (editable; se antepone «Hola Nombre» por contacto)
+            Mensaje base (editable; se antepone Hola Nombre por contacto)
             <textarea
               className="mt-1 w-full min-h-[72px] rounded-md border bg-background px-2 py-1.5 text-sm"
               value={demoMensaje}
               onChange={(e) => setDemoMensaje(e.target.value)}
-              placeholder="Si lo deja vacío, se genera con el estado actual del equipo."
             />
           </label>
-          <div className="grid gap-3 md:grid-cols-2">
-            <label className="block text-xs">
-              Contactos llamada (demo)
-              <textarea
-                className="mt-1 w-full min-h-[72px] rounded-md border bg-background px-2 py-1.5 font-mono text-xs"
-                value={demoLlamada}
-                onChange={(e) => setDemoLlamada(e.target.value)}
-                placeholder={'Luis 929467505'}
-              />
-            </label>
-            <label className="block text-xs">
-              Contactos WhatsApp DM
-              <textarea
-                className="mt-1 w-full min-h-[72px] rounded-md border bg-background px-2 py-1.5 font-mono text-xs"
-                value={demoDm}
-                onChange={(e) => setDemoDm(e.target.value)}
-                placeholder={'Luis 929467505'}
-              />
-            </label>
-          </div>
           <label className="block text-xs max-w-[12rem]">
             Tiempo (segundos)
             <Input
@@ -587,25 +616,25 @@ export function AvisoUrgentePanel({
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <span className="font-medium">
                   {h.origen === 'demo' ? 'Demo' : 'Automático'}
+                  {h.tipo === 'recordatorio'
+                    ? ` · Recordatorio ${h.numeroRecordatorio ?? ''}`
+                    : ' · Primera'}
                   {h.nombre ? ` · ${h.nombre}` : ''}
                 </span>
                 <span className="text-xs text-muted-foreground">{momento(h.at)}</span>
               </div>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {h.grupo || '—'} · {h.kind || '—'} · IMEI {h.imei || '—'} · {h.duracionSeg ?? '—'}s
+                {h.grupo || '—'} · {h.kind || '—'}
+                {h.horas != null ? ` · ${h.horas} h` : ''} · IMEI {h.imei || '—'}
               </p>
               <p className="mt-1 text-xs whitespace-pre-wrap">{h.mensaje}</p>
-              {(h.mensajes || []).length > 1 && (
-                <ul className="mt-1 text-[11px] text-muted-foreground list-disc pl-4">
-                  {h.mensajes!.slice(1).map((m, i) => (
-                    <li key={i}>{m}</li>
-                  ))}
-                </ul>
-              )}
               <p className="mt-1 text-[11px]">
                 Llamada:{' '}
                 {(h.contactosLlamada || [])
-                  .map((c) => (c.nombre ? `${c.nombre} ${c.telefono}` : c.telefono))
+                  .map((c) => {
+                    const n = c.nombre ? `${c.nombre} ` : '';
+                    return `${n}${c.telefono}${c.alcance ? ` (${etiquetaAlcance(c.alcance)})` : ''}`;
+                  })
                   .join(', ') ||
                   (h.numerosLlamada || []).join(', ') ||
                   '—'}

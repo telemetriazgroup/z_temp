@@ -56,6 +56,7 @@ import {
   mensajeUrgenteWebhook,
   normalizarAvisoUrgente,
   probarAvisoUrgenteCompleto,
+  tocaEvaluarUrgente,
 } from './avisoUrgente.js';
 import { charlaMs, dentroDeVentana, leerAjustesWa } from './ajustes.js';
 import { jidDeTelefono } from './telefono.js';
@@ -1698,47 +1699,26 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
         cambio = true;
       }
       if (primera && anotarCola(avisos, { jid: cfg.jid, rowKey, kind: condicion.kind, ronda: 1 })) cambio = true;
-      if (abierto && tocaRevisar(previoEnvio, now, true)) {
+      if (abierto) {
         const caja = cajaDe(dispositivo);
-        let tendencia = null;
-        if (condicion.kind === 'fuera_rango') {
-          const muestras = await muestrasRetorno(dispositivo, now);
-          tendencia = clasificarTendencia({
-            muestras,
-            retornoActual: caja.ret,
-            min: caja.min,
-            max: caja.max,
-            distanciaAviso: previoEnvio.distanciaAviso,
-            distanciaEspera: previoEnvio.distanciaEspera,
-          });
-          if (caja.set != null && previoEnvio.setAviso != null && Math.abs(caja.set - previoEnvio.setAviso) > 0.2) {
-            tendencia = { ...tendencia, sentido: 'sin_datos', empeora: false };
-            previoEnvio.setAviso = caja.set;
-            previoEnvio.distanciaAviso = caja.distancia;
-            previoEnvio.retornoAviso = caja.ret;
-          }
-        }
-        const decision = decidirSeguimiento({
-          now,
-          enVentana: true,
-          kind: condicion.kind,
-          ultimoAvisoAt: previoEnvio.ultimoAvisoAt || previoEnvio.at,
-          ultimaGraficaAt: previoEnvio.ultimaGraficaAt || previoEnvio.at,
-          silencioHasta: previoEnvio.silencioHasta,
-          esperas: previoEnvio.esperas || 0,
-          proximaRevision: previoEnvio.proximaRevision,
-          tendencia,
-        });
-        const procesarUrgente = (decisionAccion, { soloPendiente = false } = {}) => {
+        const umbralEq = umbralDeEquipo(cfg, condicion.kind, rowKey);
+        const horasUrg = previoEnvio.since
+          ? horasEntre(previoEnvio.since, now)
+          : Number.isFinite(Number(horas))
+            ? Number(horas)
+            : null;
+        const procesarUrgente = () => {
+          if (!cfg?.avisoUrgente?.activo) return { si: false };
           const evalUrgente = debeAvisarUrgente({
             cfg,
             kind: condicion.kind,
-            decisionAccion,
-            esperasHechas: Number(previoEnvio.esperasHechas) || Number(previoEnvio.esperas) || 0,
+            umbralHoras: umbralEq,
+            horas: horasUrg,
             caja,
-            yaEnviadoUrgente: Boolean(previoEnvio.avisoUrgenteAt),
+            avisosUrgentesCount: Number(previoEnvio.avisosUrgentesCount) || 0,
+            avisoUrgenteAt: previoEnvio.avisoUrgenteAt || null,
+            avisoUrgenteUltimoAt: previoEnvio.avisoUrgenteUltimoAt || null,
             now,
-            soloRevalidarPendiente: soloPendiente,
           });
           const nombreBase =
             previoEnvio.nombre || nombreVisible(nombreDe(dispositivo, indice));
@@ -1757,8 +1737,11 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
           if (evalUrgente.si) {
             const equipoUrg = equipoParaGrafica(dispositivo, indice);
             const nombreUrg = nombreVisible(previoEnvio.nombre || equipoUrg.nombre);
-            const horasUrg = previoEnvio.since ? horasEntre(previoEnvio.since, now) : null;
-            previoEnvio.avisoUrgenteAt = now.toISOString();
+            const iso = now.toISOString();
+            if (!previoEnvio.avisoUrgenteAt) previoEnvio.avisoUrgenteAt = iso;
+            previoEnvio.avisoUrgenteUltimoAt = iso;
+            previoEnvio.avisosUrgentesCount =
+              (Number(previoEnvio.avisosUrgentesCount) || 0) + 1;
             previoEnvio.avisoUrgentePendiente = false;
             cambio = true;
             void dispararAvisoUrgente({
@@ -1780,71 +1763,104 @@ async function evaluarAvisosGrupoUnaVez(dispositivos, now = new Date()) {
             void anotarDecision({
               dispositivo,
               nombre: nombreBase,
-              texto: `${horaLimaCorta(now)} aviso_urgente_cancelado. Ya no aplica tras revalidar: ${evalUrgente.motivo}.`,
-            });
-          } else if (
-            cfg?.avisoUrgente?.activo === true &&
-            condicion.kind === 'fuera_rango' &&
-            (Number(previoEnvio.esperasHechas) || 0) >= 1 &&
-            !soloPendiente
-          ) {
-            void anotarDecision({
-              dispositivo,
-              nombre: nombreBase,
-              texto: `${horaLimaCorta(now)} sin_aviso_urgente. ${evalUrgente.motivo}.`,
+              texto: `${horaLimaCorta(now)} aviso_urgente_cancelado. ${evalUrgente.motivo}.`,
             });
           }
           return evalUrgente;
         };
 
-        if (decision.accion === 'espera') {
-          avisos.cola = (avisos.cola || []).filter(
-            (x) => !(x.jid === cfg.jid && x.rowKey === rowKey && x.kind === condicion.kind)
-          );
-          previoEnvio.esperas = decision.esperas;
-          previoEnvio.esperasHechas = Math.max(
-            Number(previoEnvio.esperasHechas) || 0,
-            Number(decision.esperas) || 0
-          );
-          previoEnvio.proximaRevision = new Date(now.getTime() + decision.proximaEnMs).toISOString();
-          previoEnvio.distanciaEspera = tendencia?.distancia ?? caja.distancia;
-          cambio = true;
-          void anotarDecision({
-            dispositivo,
-            nombre: previoEnvio.nombre || nombreVisible(nombreDe(dispositivo, indice)),
-            texto: notaDecision({
-              now,
-              accion: 'espera',
-              motivo: decision.motivo,
-              retorno: caja.ret,
-              suministro: caja.sup,
-              set: caja.set,
-              borde: caja.borde,
-              distancia: tendencia?.distancia ?? caja.distancia,
-              tendencia,
-              esperas: decision.esperas,
-              proxima: previoEnvio.proximaRevision,
-              extra: 'No se avisó al grupo.',
-            }),
+        if (tocaRevisar(previoEnvio, now, true)) {
+          let tendencia = null;
+          if (condicion.kind === 'fuera_rango') {
+            const muestras = await muestrasRetorno(dispositivo, now);
+            tendencia = clasificarTendencia({
+              muestras,
+              retornoActual: caja.ret,
+              min: caja.min,
+              max: caja.max,
+              distanciaAviso: previoEnvio.distanciaAviso,
+              distanciaEspera: previoEnvio.distanciaEspera,
+            });
+            if (
+              caja.set != null &&
+              previoEnvio.setAviso != null &&
+              Math.abs(caja.set - previoEnvio.setAviso) > 0.2
+            ) {
+              tendencia = { ...tendencia, sentido: 'sin_datos', empeora: false };
+              previoEnvio.setAviso = caja.set;
+              previoEnvio.distanciaAviso = caja.distancia;
+              previoEnvio.retornoAviso = caja.ret;
+            }
+          }
+          const decision = decidirSeguimiento({
+            now,
+            enVentana: true,
+            kind: condicion.kind,
+            ultimoAvisoAt: previoEnvio.ultimoAvisoAt || previoEnvio.at,
+            ultimaGraficaAt: previoEnvio.ultimaGraficaAt || previoEnvio.at,
+            silencioHasta: previoEnvio.silencioHasta,
+            esperas: previoEnvio.esperas || 0,
+            proximaRevision: previoEnvio.proximaRevision,
+            tendencia,
           });
-          // Si quedó pendiente fuera de horario, al volver a ventana se revalida aquí.
-          if (previoEnvio.avisoUrgentePendiente && !previoEnvio.avisoUrgenteAt) {
-            procesarUrgente('grafica', { soloPendiente: true });
-          }
-        } else if (decision.accion === 'texto' || decision.accion === 'grafica') {
-          const evalUrgente = procesarUrgente(decision.accion);
-          if (
-            anotarCola(avisos, {
-              jid: cfg.jid,
-              rowKey,
-              kind: condicion.kind,
-              ronda: decision.accion,
-              critico: decision.critico === true || evalUrgente.si === true,
-              motivo: decision.motivo,
-            })
-          ) {
+
+          if (decision.accion === 'espera') {
+            avisos.cola = (avisos.cola || []).filter(
+              (x) => !(x.jid === cfg.jid && x.rowKey === rowKey && x.kind === condicion.kind)
+            );
+            previoEnvio.esperas = decision.esperas;
+            previoEnvio.esperasHechas = Math.max(
+              Number(previoEnvio.esperasHechas) || 0,
+              Number(decision.esperas) || 0
+            );
+            previoEnvio.proximaRevision = new Date(
+              now.getTime() + decision.proximaEnMs
+            ).toISOString();
+            previoEnvio.distanciaEspera = tendencia?.distancia ?? caja.distancia;
             cambio = true;
+            void anotarDecision({
+              dispositivo,
+              nombre: previoEnvio.nombre || nombreVisible(nombreDe(dispositivo, indice)),
+              texto: notaDecision({
+                now,
+                accion: 'espera',
+                motivo: decision.motivo,
+                retorno: caja.ret,
+                suministro: caja.sup,
+                set: caja.set,
+                borde: caja.borde,
+                distancia: tendencia?.distancia ?? caja.distancia,
+                tendencia,
+                esperas: decision.esperas,
+                proxima: previoEnvio.proximaRevision,
+                extra: 'No se avisó al grupo.',
+              }),
+            });
+          } else if (decision.accion === 'texto' || decision.accion === 'grafica') {
+            if (
+              anotarCola(avisos, {
+                jid: cfg.jid,
+                rowKey,
+                kind: condicion.kind,
+                ronda: decision.accion,
+                critico: decision.critico === true,
+                motivo: decision.motivo,
+              })
+            ) {
+              cambio = true;
+            }
           }
+        }
+
+        // Llamadas urgentes: primera a umbral×2 h; recordatorios amables con cadencia propia.
+        if (
+          tocaEvaluarUrgente(previoEnvio, {
+            horas: horasUrg,
+            umbralHoras: umbralEq,
+            now,
+          })
+        ) {
+          procesarUrgente();
         }
       }
       continue;
@@ -2935,9 +2951,12 @@ export async function demoAvisoUrgenteGrupo({
   mensaje = null,
   telefonosLlamada = null,
   telefonosDm = null,
+  contactos = null,
   contactosLlamada = null,
   contactosDm = null,
   duracionSeg = null,
+  tipo = 'primera',
+  numeroRecordatorio = 0,
 } = {}) {
   const cfg = configDeGrupo(jid);
   if (!cfg || cfg.activo !== true) {
@@ -2978,12 +2997,19 @@ export async function demoAvisoUrgenteGrupo({
   const au = normalizarAvisoUrgente(cfg.avisoUrgente);
   const mensajeDemo =
     String(mensaje || '').trim() ||
-    mensajeUrgenteWebhook({ nombre, kind });
+    mensajeUrgenteWebhook({
+      nombre,
+      kind,
+      horas,
+      tipo: tipo === 'recordatorio' ? 'recordatorio' : 'primera',
+      numeroRecordatorio: Number(numeroRecordatorio) || 0,
+    });
   return probarAvisoUrgenteCompleto({
     au,
     mensaje: mensajeDemo,
     telefonosLlamada,
     telefonosDm,
+    contactos: contactos || contactosLlamada,
     contactosLlamada,
     contactosDm,
     duracionSeg,
@@ -2997,6 +3023,8 @@ export async function demoAvisoUrgenteGrupo({
     imei: dispositivo.imei || null,
     rowKey: clave,
     codigo: dispositivo.codigo || null,
+    tipo: tipo === 'recordatorio' ? 'recordatorio' : 'primera',
+    numeroRecordatorio: Number(numeroRecordatorio) || 0,
   });
 }
 
