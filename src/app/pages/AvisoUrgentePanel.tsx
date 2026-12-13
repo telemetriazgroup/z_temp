@@ -121,6 +121,8 @@ type ContactoAu = {
   alcance?: Alcance;
   /** Opcional por contacto; si vacío no se manda a la API. */
   numeroRespaldo?: string;
+  /** Hasta 4 respaldos ordenados (contrato API `numeros_respaldo`). */
+  numerosRespaldo?: string[];
 };
 
 let contactoUid = 0;
@@ -128,6 +130,19 @@ function nuevoContactoId() {
   contactoUid += 1;
   return `c-${Date.now()}-${contactoUid}`;
 }
+
+type SubgrupoWa = {
+  id: string;
+  nombre: string;
+  etiqueta: string;
+  rowKeys: string[];
+  avisoUrgente?: {
+    activo?: boolean;
+    contactos?: ContactoAu[];
+    contactosLlamada?: ContactoAu[];
+    contactosDm?: ContactoAu[];
+  };
+};
 
 type GrupoWa = {
   jid: string;
@@ -138,6 +153,7 @@ type GrupoWa = {
   umbralApagado?: number;
   umbralFueraRango?: number;
   umbralFueraLinea?: number;
+  subgrupos?: SubgrupoWa[];
   avisoUrgente?: {
     activo?: boolean;
     webhookUrl?: string;
@@ -158,6 +174,59 @@ type GrupoWa = {
     horaHasta?: number;
   };
 };
+
+function subgruposDe(g: GrupoWa | null | undefined): SubgrupoWa[] {
+  return Array.isArray(g?.subgrupos) ? g!.subgrupos! : [];
+}
+
+function subgrupoDeRow(g: GrupoWa | null | undefined, rowKey: string): SubgrupoWa | null {
+  return subgruposDe(g).find((s) => (s.rowKeys || []).includes(rowKey)) || null;
+}
+
+/** Cadena UI: principal + hasta 4 respaldos (API `numero` + `numeros_respaldo`). */
+function cadenaDesdeContactos(contactos: ContactoAu[]): {
+  nombre: string;
+  principal: string;
+  respaldos: string[];
+  alcance: Alcance;
+} {
+  const c = contactos[0];
+  if (!c) return { nombre: '', principal: '', respaldos: ['', '', '', ''], alcance: 'ambos' };
+  const resp = [...(c.numerosRespaldo || [])];
+  if (c.numeroRespaldo && !resp.includes(c.numeroRespaldo)) resp.unshift(c.numeroRespaldo);
+  while (resp.length < 4) resp.push('');
+  return {
+    nombre: c.nombre || '',
+    principal: c.telefono || '',
+    respaldos: resp.slice(0, 4),
+    alcance: (c.alcance || 'ambos') as Alcance,
+  };
+}
+
+function contactosDesdeCadena(cadena: {
+  nombre: string;
+  principal: string;
+  respaldos: string[];
+  alcance: Alcance;
+}): ContactoAu[] {
+  const principal = String(cadena.principal || '').replace(/[^\d]/g, '');
+  if (principal.length < 8) return [];
+  const respaldos = (cadena.respaldos || [])
+    .map((r) => String(r || '').replace(/[^\d]/g, ''))
+    .filter((r) => r.length >= 8 && r !== principal)
+    .filter((r, i, arr) => arr.indexOf(r) === i)
+    .slice(0, 4);
+  return [
+    {
+      id: nuevoContactoId(),
+      nombre: String(cadena.nombre || '').slice(0, 40),
+      telefono: principal,
+      alcance: cadena.alcance || 'ambos',
+      numeroRespaldo: respaldos[0] || '',
+      numerosRespaldo: respaldos,
+    },
+  ];
+}
 
 type NombreEquipo = { rowKey: string; imei: string; codigo: string; nombre: string };
 
@@ -247,37 +316,32 @@ function conIdFila(c: ContactoAu): ContactoAu {
   return { ...c, id: c.id || nuevoContactoId() };
 }
 
-function contactosDeAu(au: NonNullable<GrupoWa['avisoUrgente']> | undefined): ContactoAu[] {
+function contactosDeAu(
+  au: NonNullable<GrupoWa['avisoUrgente']> | SubgrupoWa['avisoUrgente'] | undefined
+): ContactoAu[] {
   if (!au) return [];
-  if (au.contactos?.length) {
-    return au.contactos.map((c) =>
-      conIdFila({
-        ...c,
-        alcance: c.alcance || 'ambos',
-        numeroRespaldo: c.numeroRespaldo || '',
-      })
-    );
-  }
-  if (au.contactosLlamada?.length) {
-    return au.contactosLlamada.map((c) =>
-      conIdFila({
-        ...c,
-        alcance: c.alcance || 'ambos',
-        numeroRespaldo: c.numeroRespaldo || '',
-      })
-    );
-  }
-  const tels = au.telefonosLlamada?.length
-    ? au.telefonosLlamada
-    : au.telefono
-      ? [au.telefono]
-      : [];
+  const mapC = (c: ContactoAu) =>
+    conIdFila({
+      ...c,
+      alcance: c.alcance || 'ambos',
+      numeroRespaldo: c.numeroRespaldo || c.numerosRespaldo?.[0] || '',
+      numerosRespaldo: c.numerosRespaldo || (c.numeroRespaldo ? [c.numeroRespaldo] : []),
+    });
+  if (au.contactos?.length) return au.contactos.map(mapC);
+  if (au.contactosLlamada?.length) return au.contactosLlamada.map(mapC);
+  const tels =
+    'telefonosLlamada' in au && au.telefonosLlamada?.length
+      ? au.telefonosLlamada
+      : 'telefono' in au && au.telefono
+        ? [au.telefono]
+        : [];
   return tels.map((t) =>
     conIdFila({
       nombre: '',
       telefono: t,
       alcance: 'ambos' as Alcance,
       numeroRespaldo: '',
+      numerosRespaldo: [],
     })
   );
 }
@@ -310,27 +374,43 @@ function patchAu(
 function syncContactos(lista: ContactoAu[]) {
   const editables = lista.map((c) => {
     // No limpiar en cada tecla: solo conservar texto; al guardar/API se normaliza.
+    const resp = Array.isArray(c.numerosRespaldo)
+      ? c.numerosRespaldo.map((x) => String(x || ''))
+      : c.numeroRespaldo
+        ? [String(c.numeroRespaldo)]
+        : [];
     return {
       id: c.id || nuevoContactoId(),
       nombre: String(c.nombre || '').slice(0, 40),
       telefono: String(c.telefono || ''),
       alcance: (c.alcance || 'ambos') as Alcance,
-      numeroRespaldo: String(c.numeroRespaldo || ''),
+      numeroRespaldo: String(c.numeroRespaldo || resp[0] || ''),
+      numerosRespaldo: resp,
     };
   });
   const validos = editables
-    .map((c) => ({
-      ...c,
-      telefono: c.telefono.replace(/[^\d]/g, ''),
-      numeroRespaldo: c.numeroRespaldo.replace(/[^\d]/g, ''),
-      nombre: c.nombre.trim(),
-    }))
+    .map((c) => {
+      const telefono = c.telefono.replace(/[^\d]/g, '');
+      const numerosRespaldo = (c.numerosRespaldo || [])
+        .map((r) => String(r || '').replace(/[^\d]/g, ''))
+        .filter((r) => r.length >= 8 && r !== telefono)
+        .filter((r, i, arr) => arr.indexOf(r) === i)
+        .slice(0, 4);
+      return {
+        ...c,
+        telefono,
+        numerosRespaldo,
+        numeroRespaldo: numerosRespaldo[0] || '',
+        nombre: c.nombre.trim(),
+      };
+    })
     .filter((c) => c.telefono.length >= 8)
     .map((c) => ({
       nombre: c.nombre,
       telefono: c.telefono,
       alcance: c.alcance,
-      numeroRespaldo: c.numeroRespaldo.length >= 8 ? c.numeroRespaldo : '',
+      numeroRespaldo: c.numeroRespaldo,
+      numerosRespaldo: c.numerosRespaldo,
     }));
   return {
     contactos: editables,
@@ -354,6 +434,8 @@ export function AvisoUrgentePanel({
   const activos = useMemo(() => grupos.filter((g) => g.activo), [grupos]);
   const [jid, setJid] = useState('');
   const grupo = activos.find((g) => g.jid === jid) || null;
+  /** '' = contactos del grupo; si no, id de subgrupo. */
+  const [ambitoId, setAmbitoId] = useState('');
 
   const [hist, setHist] = useState<HistItem[]>([]);
   const [cargandoHist, setCargandoHist] = useState(false);
@@ -390,9 +472,34 @@ export function AvisoUrgentePanel({
     }));
   }, [grupo, mapaNombres]);
 
-  const contactos = contactosDeAu(grupo?.avisoUrgente);
+  const subActual = useMemo(
+    () => (ambitoId ? subgruposDe(grupo).find((s) => s.id === ambitoId) || null : null),
+    [grupo, ambitoId]
+  );
+  const contactosGrupo = contactosDeAu(grupo?.avisoUrgente);
+  const contactosSub = contactosDeAu(subActual?.avisoUrgente);
+  const contactos = subActual ? contactosSub : contactosGrupo;
+  const cadenaSub = useMemo(() => cadenaDesdeContactos(contactosSub), [contactosSub]);
   const umbralAp = grupo?.umbralApagado ?? 2;
   const umbralRg = grupo?.umbralFueraRango ?? 2;
+
+  const demoSub = useMemo(
+    () => (demoRowKey && grupo ? subgrupoDeRow(grupo, demoRowKey) : null),
+    [grupo, demoRowKey]
+  );
+  const demoCadenaPreview = useMemo(() => {
+    if (!grupo || !demoRowKey) return null;
+    const sub = demoSub;
+    const lista = sub?.avisoUrgente?.contactos?.length
+      ? contactosDeAu(sub.avisoUrgente)
+      : contactosDeAu(grupo.avisoUrgente);
+    const cad = cadenaDesdeContactos(lista);
+    if (!cad.principal) return { origen: sub ? `subgrupo ${sub.etiqueta || sub.nombre}` : 'grupo', cadena: null as string[] | null };
+    return {
+      origen: sub ? `subgrupo «${sub.etiqueta || sub.nombre}»` : 'grupo',
+      cadena: [cad.principal, ...cad.respaldos.filter(Boolean)],
+    };
+  }, [grupo, demoRowKey, demoSub]);
 
   const cargarHist = useCallback(async () => {
     setCargandoHist(true);
@@ -416,6 +523,7 @@ export function AvisoUrgentePanel({
 
   useEffect(() => {
     if (!grupo) return;
+    setAmbitoId('');
     setDemoSeg(grupo.avisoUrgente?.duracionSeg ?? 30);
     setDemoTimbre(grupo.avisoUrgente?.timbreSeg ?? 30);
     setDemoRespaldo(grupo.avisoUrgente?.numeroRespaldo || '');
@@ -434,12 +542,69 @@ export function AvisoUrgentePanel({
   }
 
   function setContactos(next: ContactoAu[]) {
+    if (!grupo) return;
+    if (subActual) {
+      const sync = syncContactos(next);
+      onGruposChange(grupo.jid, {
+        subgrupos: subgruposDe(grupo).map((sg) =>
+          sg.id === subActual.id
+            ? {
+                ...sg,
+                avisoUrgente: {
+                  activo: sync.contactosLlamada.length > 0,
+                  contactos: sync.contactosLlamada,
+                  contactosLlamada: sync.contactosLlamada,
+                  contactosDm: sync.contactosDm,
+                },
+              }
+            : sg
+        ),
+      });
+      return;
+    }
     actualizarAu(syncContactos(next));
   }
 
   function patchContacto(i: number, patch: Partial<ContactoAu>) {
     const next = contactos.map((c, idx) => (idx === i ? { ...c, ...patch } : c));
     setContactos(next);
+  }
+
+  function guardarCadenaSub(cadena: {
+    nombre: string;
+    principal: string;
+    respaldos: string[];
+    alcance: Alcance;
+  }) {
+    if (!grupo || !subActual) return;
+    const lista = contactosDesdeCadena(cadena);
+    const sync = syncContactos(lista);
+    onGruposChange(grupo.jid, {
+      subgrupos: subgruposDe(grupo).map((sg) =>
+        sg.id === subActual.id
+          ? {
+              ...sg,
+              avisoUrgente: {
+                activo: sync.contactosLlamada.length > 0,
+                contactos: sync.contactosLlamada,
+                contactosLlamada: sync.contactosLlamada,
+                contactosDm: sync.contactosDm,
+              },
+            }
+          : sg
+      ),
+    });
+  }
+
+  function limpiarCadenaSub() {
+    if (!grupo || !subActual) return;
+    onGruposChange(grupo.jid, {
+      subgrupos: subgruposDe(grupo).map((sg) =>
+        sg.id === subActual.id
+          ? { ...sg, avisoUrgente: { activo: false, contactos: [], contactosLlamada: [], contactosDm: [] } }
+          : sg
+      ),
+    });
   }
 
   async function guardarConfig() {
@@ -469,8 +634,19 @@ export function AvisoUrgentePanel({
       return;
     }
     const numDemo = demoNumero.replace(/[^\d]/g, '');
-    if (!numDemo && !contactos.some((c) => (c.telefono || '').replace(/\D/g, '').length >= 8)) {
-      toast.error('Indique un número de demo o configure contactos registrados');
+    const contactosEquipo = demoCadenaPreview?.cadena?.length
+      ? contactosDesdeCadena({
+          nombre: '',
+          principal: demoCadenaPreview.cadena[0],
+          respaldos: demoCadenaPreview.cadena.slice(1),
+          alcance: 'ambos',
+        })
+      : contactos;
+    if (
+      !numDemo &&
+      !contactosEquipo.some((c) => (c.telefono || '').replace(/\D/g, '').length >= 8)
+    ) {
+      toast.error('Indique un número de demo o configure contactos (grupo o subgrupo del equipo)');
       return;
     }
     setEnviando(true);
@@ -482,6 +658,9 @@ export function AvisoUrgentePanel({
               telefono: numDemo,
               alcance: 'ambos' as Alcance,
               numeroRespaldo: demoRespaldo.replace(/[^\d]/g, '') || '',
+              numerosRespaldo: demoRespaldo.replace(/[^\d]/g, '')
+                ? [demoRespaldo.replace(/[^\d]/g, '')]
+                : [],
             },
           ]
         : undefined;
@@ -497,7 +676,7 @@ export function AvisoUrgentePanel({
           jid: grupo.jid,
           rowKey: demoRowKey,
           mensaje: demoMensaje.trim() || undefined,
-          contactos: demoContactos ? undefined : contactos,
+          contactos: demoContactos ? undefined : contactosEquipo,
           demoContactos,
           numeroRespaldo: demoRespaldo.replace(/[^\d]/g, '') || undefined,
           duracionSeg: demoSeg,
@@ -578,9 +757,101 @@ export function AvisoUrgentePanel({
               />
             </label>
 
+            <label className="block text-xs font-medium">
+              Ámbito de contactos
+              <select
+                className="mt-1 block h-9 w-full max-w-xl rounded-md border bg-background px-2 text-sm"
+                value={ambitoId}
+                onChange={(e) => setAmbitoId(e.target.value)}
+              >
+                <option value="">Grupo completo (fallback)</option>
+                {subgruposDe(grupo).map((sg) => (
+                  <option key={sg.id} value={sg.id}>
+                    Subgrupo · {sg.etiqueta || sg.nombre} ({(sg.rowKeys || []).length} eq.)
+                  </option>
+                ))}
+              </select>
+            </label>
+            {subgruposDe(grupo).length === 0 && (
+              <p className="text-[11px] text-muted-foreground">
+                Cree subgrupos en Configuración para asignar cadenas de llamada distintas por partición.
+              </p>
+            )}
+
+            {subActual ? (
+              <div className="space-y-2 rounded-md border border-red-100 bg-red-50/40 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-medium text-red-900">
+                    Cadena de llamada · {subActual.etiqueta || subActual.nombre}
+                  </p>
+                  <Button type="button" variant="outline" size="sm" onClick={limpiarCadenaSub}>
+                    Usar contactos del grupo
+                  </Button>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  1 número principal + hasta 4 respaldos (`numero` + `numeros_respaldo` en la API).
+                  Si deja la cadena vacía, este subgrupo hereda los contactos del grupo.
+                </p>
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  <label className="text-[11px]">
+                    Nombre (opcional)
+                    <Input
+                      className="mt-0.5 h-8"
+                      value={cadenaSub.nombre}
+                      onChange={(e) =>
+                        guardarCadenaSub({ ...cadenaSub, nombre: e.target.value.slice(0, 40) })
+                      }
+                    />
+                  </label>
+                  <label className="text-[11px]">
+                    Principal
+                    <Input
+                      className="mt-0.5 h-8 font-mono"
+                      placeholder="519…"
+                      value={cadenaSub.principal}
+                      onChange={(e) =>
+                        guardarCadenaSub({ ...cadenaSub, principal: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="text-[11px]">
+                    Avisa por
+                    <select
+                      className="mt-0.5 block h-8 w-full rounded-md border bg-background px-2 text-xs"
+                      value={cadenaSub.alcance}
+                      onChange={(e) =>
+                        guardarCadenaSub({
+                          ...cadenaSub,
+                          alcance: e.target.value as Alcance,
+                        })
+                      }
+                    >
+                      <option value="ambos">Ambos</option>
+                      <option value="apagado">Apagado / sin cobertura</option>
+                      <option value="fuera_rango">Fuera de rango</option>
+                    </select>
+                  </label>
+                  {[0, 1, 2, 3].map((i) => (
+                    <label key={`resp-${i}`} className="text-[11px]">
+                      Respaldo {i + 1}
+                      <Input
+                        className="mt-0.5 h-8 font-mono"
+                        placeholder="opcional"
+                        value={cadenaSub.respaldos[i] || ''}
+                        onChange={(e) => {
+                          const respaldos = [...cadenaSub.respaldos];
+                          respaldos[i] = e.target.value;
+                          guardarCadenaSub({ ...cadenaSub, respaldos });
+                        }}
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ) : (
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm font-medium">Contactos (llamada + gráfica DM)</p>
+                <p className="text-sm font-medium">Contactos del grupo (llamada + gráfica DM)</p>
                 <Button
                   type="button"
                   variant="outline"
@@ -594,6 +865,7 @@ export function AvisoUrgentePanel({
                         telefono: '',
                         alcance: 'ambos',
                         numeroRespaldo: '',
+                        numerosRespaldo: [],
                       },
                     ])
                   }
@@ -602,8 +874,8 @@ export function AvisoUrgentePanel({
                 </Button>
               </div>
               <p className="text-[11px] text-muted-foreground">
-                Nombre opcional («Hola Luis…»). Respaldo opcional por contacto (si no contesta en 2
-                intentos). Si lo deja vacío, ese número no lleva respaldo.
+                Fallback para equipos sin subgrupo o subgrupo sin cadena. En subgrupo puede definir
+                hasta 4 respaldos en una sola llamada API.
               </p>
               {contactos.length === 0 && (
                 <p className="text-xs text-amber-700">Aún no hay contactos. Agregue al menos uno.</p>
@@ -638,7 +910,14 @@ export function AvisoUrgentePanel({
                         className="mt-0.5 h-8 font-mono"
                         placeholder="vacío = sin respaldo"
                         value={c.numeroRespaldo || ''}
-                        onChange={(e) => patchContacto(i, { numeroRespaldo: e.target.value })}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          const rest = (c.numerosRespaldo || []).slice(1);
+                          patchContacto(i, {
+                            numeroRespaldo: v,
+                            numerosRespaldo: v ? [v, ...rest] : rest,
+                          });
+                        }}
                       />
                     </label>
                     <label className="text-[11px]">
@@ -669,6 +948,7 @@ export function AvisoUrgentePanel({
                 ))}
               </div>
             </div>
+            )}
 
             <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 max-w-5xl">
               <label className="text-xs">
@@ -778,12 +1058,24 @@ export function AvisoUrgentePanel({
             />
           </div>
           {demoRowKey && (
-            <p className="text-[11px] text-muted-foreground">
-              Nombre en audio:{' '}
-              <span className="font-medium text-foreground">
-                {equiposGrupo.find((x) => x.rowKey === demoRowKey)?.labelAudio || '—'}
-              </span>
-            </p>
+            <div className="space-y-1 text-[11px] text-muted-foreground">
+              <p>
+                Nombre en audio:{' '}
+                <span className="font-medium text-foreground">
+                  {equiposGrupo.find((x) => x.rowKey === demoRowKey)?.labelAudio || '—'}
+                </span>
+              </p>
+              {demoCadenaPreview && (
+                <p>
+                  Cadena ({demoCadenaPreview.origen}):{' '}
+                  <span className="font-medium text-foreground">
+                    {demoCadenaPreview.cadena?.length
+                      ? demoCadenaPreview.cadena.join(' → ')
+                      : 'sin números configurados'}
+                  </span>
+                </p>
+              )}
+            </div>
           )}
           <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-4 max-w-4xl">
             <label className="text-xs">

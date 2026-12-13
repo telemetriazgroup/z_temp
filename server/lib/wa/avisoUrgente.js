@@ -145,6 +145,59 @@ function parseContactoLinea(linea) {
   return null;
 }
 
+/** Máx. respaldos en `numeros_respaldo` (contrato API Dalia / Cursor Automations). */
+export const MAX_NUMEROS_RESPALDO = 4;
+
+/** Respaldos ordenados (teléfonos normalizados, sin duplicar el principal). */
+export function listaNumerosRespaldo(valor, telefonoPrincipal = '') {
+  const principal = normalizarTelefono(telefonoPrincipal) || '';
+  const crudo = Array.isArray(valor)
+    ? valor
+    : valor != null && valor !== ''
+      ? [valor]
+      : [];
+  const out = [];
+  const vistos = new Set(principal ? [principal] : []);
+  for (const item of crudo) {
+    const tel =
+      item && typeof item === 'object'
+        ? normalizarTelefono(item.telefono ?? item.numero ?? item.tel ?? '')
+        : normalizarTelefono(item);
+    if (!tel || tel.length < 8 || vistos.has(tel)) continue;
+    vistos.add(tel);
+    out.push(tel);
+    if (out.length >= MAX_NUMEROS_RESPALDO) break;
+  }
+  return out;
+}
+
+/**
+ * Normaliza un contacto con su cadena de respaldos para un solo POST al webhook.
+ * La API recibe `numero` + `numeros_respaldo[]` (no hace falta partir en varios POST).
+ */
+export function expandirCadenaLlamada(contacto) {
+  if (!contacto?.telefono) return [];
+  const alcance = normalizarAlcance(contacto.alcance || 'ambos');
+  const nombre = String(contacto.nombre || '').trim().slice(0, 40);
+  const resp = listaNumerosRespaldo(
+    contacto.numerosRespaldo?.length
+      ? contacto.numerosRespaldo
+      : contacto.numeroRespaldo
+        ? [contacto.numeroRespaldo]
+        : [],
+    contacto.telefono
+  );
+  return [
+    {
+      nombre,
+      telefono: contacto.telefono,
+      alcance,
+      numeroRespaldo: resp[0] || '',
+      numerosRespaldo: resp,
+    },
+  ];
+}
+
 function normalizarContactoObj(item) {
   if (!item || typeof item !== 'object') return null;
   const telefono = normalizarTelefono(item.telefono ?? item.numero ?? item.tel ?? '');
@@ -154,13 +207,19 @@ function normalizarContactoObj(item) {
     .trim()
     .slice(0, 40);
   const respaldoRaw = item.numeroRespaldo ?? item.numero_respaldo ?? item.respaldo ?? '';
-  const numeroRespaldo = normalizarTelefono(respaldoRaw) || '';
+  const numeroRespaldoUno = normalizarTelefono(respaldoRaw) || '';
+  const numerosRespaldo = listaNumerosRespaldo(
+    item.numerosRespaldo ?? item.numeros_respaldo ?? (numeroRespaldoUno ? [numeroRespaldoUno] : []),
+    telefono
+  );
   return {
     nombre,
     telefono,
     alcance: normalizarAlcance(item.alcance ?? item.tipo ?? item.avisos ?? 'ambos'),
-    /** Opcional: solo se envía a la API si este contacto tiene respaldo. */
-    numeroRespaldo: numeroRespaldo.length >= 8 ? numeroRespaldo : '',
+    /** Primer respaldo (compat UI simple). */
+    numeroRespaldo: numerosRespaldo[0] || '',
+    /** Hasta MAX_NUMEROS_RESPALDO en `numeros_respaldo` del webhook. */
+    numerosRespaldo,
   };
 }
 
@@ -289,10 +348,13 @@ export function fueraDeRangoUrgente(retorno, min, max, margenC) {
   return ret < banda.min || ret > banda.max;
 }
 
+/**
+ * Número para la API de llamadas: dígitos con prefijo país (ej. 51924242134).
+ * Coincide con el contrato curl (`numero` / `numeros_respaldo`).
+ */
 export function numeroParaWebhook(telefono) {
   const n = normalizarTelefono(telefono);
-  if (!n) return null;
-  if (n.startsWith('51') && n.length === 11) return n.slice(2);
+  if (!n || n.length < 8) return null;
   return n;
 }
 
@@ -335,9 +397,11 @@ export function debeAvisarUrgente({
   avisoUrgenteAt = null,
   /** ISO del primer aviso al grupo (envio.at) */
   primerAvisoGrupoAt = null,
+  /** Override (p. ej. contactos del subgrupo + webhook del padre). */
+  au: auOverride = null,
   now = new Date(),
 } = {}) {
-  const au = normalizarAvisoUrgente(cfg?.avisoUrgente);
+  const au = normalizarAvisoUrgente(auOverride ?? cfg?.avisoUrgente);
   if (!au.activo) return { si: false, motivo: 'aviso urgente desactivado', au };
   if (!au.webhookUrl && !au.contactos.length) {
     return { si: false, motivo: 'falta webhook o contactos', au };
@@ -469,20 +533,37 @@ export async function postWebhook(au, body) {
   }
 }
 
-function payloadLlamadaApi(au, { mensaje, numeros, numeroRespaldo = null } = {}) {
-  const nums = (Array.isArray(numeros) ? numeros : [numeros])
+/**
+ * Payload del webhook de llamadas (API Automations / Dalia).
+ * Contrato:
+ *   { mensaje, numero, numeros_respaldo?, duracion_seg, timbre_seg, enviar_mensaje }
+ */
+export function payloadLlamadaApi(
+  au,
+  { mensaje, numero = null, numeros = null, numerosRespaldo = null, numeroRespaldo = null } = {}
+) {
+  const listaNums = (Array.isArray(numeros) ? numeros : numeros != null ? [numeros] : [])
     .map((n) => numeroParaWebhook(n))
     .filter(Boolean);
+  const principal =
+    numeroParaWebhook(numero) || listaNums[0] || '';
   const payload = {
     mensaje: String(mensaje || '').trim(),
-    numeros: nums,
+    numero: principal,
     duracion_seg: au.duracionSeg ?? DURACION_LLAMADA_DEFAULT_SEG,
     timbre_seg: au.timbreSeg ?? TIMBRE_LLAMADA_DEFAULT_SEG,
     enviar_mensaje: au.enviarMensaje !== false,
   };
-  // Respaldo solo si este contacto/llamada lo trae (no global).
-  const respaldo = numeroParaWebhook(numeroRespaldo);
-  if (respaldo) payload.numero_respaldo = respaldo;
+  const respaldos = listaNumerosRespaldo(
+    numerosRespaldo ??
+      (numeroRespaldo != null && numeroRespaldo !== ''
+        ? Array.isArray(numeroRespaldo)
+          ? numeroRespaldo
+          : [numeroRespaldo]
+        : []),
+    principal
+  ).map((n) => numeroParaWebhook(n)).filter(Boolean);
+  if (respaldos.length) payload.numeros_respaldo = respaldos;
   return payload;
 }
 
@@ -516,7 +597,9 @@ export async function postWebhookContactos(
   const detalle = [];
   let okAlguno = false;
   let ultimoError = null;
-  for (const c of contactos) {
+  for (const crudo of contactos) {
+    const cadena = expandirCadenaLlamada(crudo);
+    const c = cadena[0] || crudo;
     const num = numeroParaWebhook(c.telefono);
     if (!num) continue;
     let mensajeFinal =
@@ -532,18 +615,22 @@ export async function postWebhookContactos(
     if (c.nombre && !/^hola\s/i.test(mensajeFinal)) {
       mensajeFinal = `Hola ${c.nombre}. ${mensajeFinal}`;
     }
-    const respaldoContacto =
-      numeroRespaldoOverride || c.numeroRespaldo || c.numero_respaldo || '';
+    const overrideLista = numeroRespaldoOverride
+      ? Array.isArray(numeroRespaldoOverride)
+        ? numeroRespaldoOverride
+        : [numeroRespaldoOverride]
+      : null;
     const payload = payloadLlamadaApi(au, {
       mensaje: mensajeFinal,
-      numeros: [num],
-      numeroRespaldo: respaldoContacto || null,
+      numero: num,
+      numerosRespaldo: overrideLista || c.numerosRespaldo || [],
     });
     const r = await postWebhook(au, payload);
     detalle.push({
       nombre: c.nombre || null,
       telefono: c.telefono,
-      numeroRespaldo: payload.numero_respaldo || null,
+      numeroRespaldo: payload.numeros_respaldo?.[0] || null,
+      numerosRespaldo: payload.numeros_respaldo || [],
       alcance: c.alcance,
       numero: num,
       mensaje: mensajeFinal,
@@ -634,8 +721,13 @@ export async function dispararAvisoUrgente({
   evalUrgente,
   anotarDecision,
   origen = 'automatico',
+  /** Override AU ya resuelto (subgrupo). */
+  au: auOverride = null,
+  subgrupo = null,
 } = {}) {
-  const au = evalUrgente?.au || normalizarAvisoUrgente(cfg?.avisoUrgente);
+  const au = normalizarAvisoUrgente(
+    auOverride || evalUrgente?.au || cfg?.avisoUrgente
+  );
   const nombreAudio = nombreParaAudio(nombre);
   const tipo = evalUrgente?.tipo || 'primera';
   const numeroRecordatorio = Number(evalUrgente?.numeroRecordatorio) || 0;
@@ -704,6 +796,8 @@ export async function dispararAvisoUrgente({
     numeroRecordatorio,
     jid: cfg?.jid || null,
     grupo: cfg?.nombre || null,
+    subgrupoId: subgrupo?.id || null,
+    subgrupo: subgrupo?.etiqueta || subgrupo?.nombre || null,
     imei: dispositivo?.imei || null,
     nombre: nombreAudio,
     kind,

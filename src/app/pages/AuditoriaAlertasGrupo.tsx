@@ -10,6 +10,8 @@ interface FilaAlerta {
   imei: string;
   codigo: string;
   nombre: string;
+  subgrupoId?: string | null;
+  subgrupo?: string | null;
   estado: string;
   titulo: string;
   horasTexto: string;
@@ -201,6 +203,9 @@ export function AuditoriaAlertasGrupo() {
                   <td className="py-2 pr-3">{fila.grupo}</td>
                   <td className="py-2 pr-3">
                     <div>{fila.nombre}</div>
+                    {fila.subgrupo ? (
+                      <div className="text-xs text-muted-foreground">Subgrupo · {fila.subgrupo}</div>
+                    ) : null}
                     <div className="font-mono text-xs text-muted-foreground">{fila.imei}</div>
                   </td>
                   <td className="py-2 pr-3">

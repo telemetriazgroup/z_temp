@@ -32,6 +32,14 @@ assert.equal(
   ),
   false
 );
+// power off no anula la medición de retorno (falso apagado / trama con OFF).
+assert.equal(
+  rowEnRangoTemperaturaParaAlerta(
+    { return_air: 0.8, set_point: -25, power_state: 0, codigo: 'TERMOKING' },
+    null
+  ),
+  false
+);
 
 // Caso ZGRU5192027: set -20, retorno 10.7, rango correo 8 bajo / 10 sobre → borde -10.
 // NO está en rango; el cierre de WhatsApp no debe tratarlo como recuperación.

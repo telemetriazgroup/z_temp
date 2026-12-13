@@ -48,6 +48,27 @@ type GrupoCorreoListo = {
   origen?: 'correo' | 'administracion';
   equipos: NombreEquipo[];
 };
+type ContactoSubAu = {
+  nombre?: string;
+  telefono: string;
+  alcance?: string;
+  numeroRespaldo?: string;
+  numerosRespaldo?: string[];
+};
+
+type SubgrupoWa = {
+  id: string;
+  nombre: string;
+  etiqueta: string;
+  rowKeys: string[];
+  avisoUrgente?: {
+    activo?: boolean;
+    contactos?: ContactoSubAu[];
+    contactosLlamada?: ContactoSubAu[];
+    contactosDm?: ContactoSubAu[];
+  };
+};
+
 type GrupoWa = {
   jid: string;
   nombre: string;
@@ -68,6 +89,7 @@ type GrupoWa = {
   autorizadosAlertas?: string[];
   horaDesde: number;
   horaHasta: number;
+  subgrupos?: SubgrupoWa[];
   avisoUrgente?: {
     activo?: boolean;
     webhookUrl?: string;
@@ -75,15 +97,28 @@ type GrupoWa = {
     telefono?: string;
     telefonosLlamada?: string[];
     telefonosDm?: string[];
-    contactos?: { nombre?: string; telefono: string; alcance?: string }[];
-    contactosLlamada?: { nombre?: string; telefono: string; alcance?: string }[];
-    contactosDm?: { nombre?: string; telefono: string; alcance?: string }[];
+    contactos?: { nombre?: string; telefono: string; alcance?: string; numeroRespaldo?: string; numerosRespaldo?: string[] }[];
+    contactosLlamada?: { nombre?: string; telefono: string; alcance?: string; numeroRespaldo?: string; numerosRespaldo?: string[] }[];
+    contactosDm?: { nombre?: string; telefono: string; alcance?: string; numeroRespaldo?: string; numerosRespaldo?: string[] }[];
     margenC?: number;
     duracionSeg?: number;
     horaDesde?: number;
     horaHasta?: number;
   };
 };
+
+function nuevoSubgrupoId() {
+  return `sg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function subgruposDe(grupo: GrupoWa): SubgrupoWa[] {
+  return Array.isArray(grupo.subgrupos) ? grupo.subgrupos : [];
+}
+
+function subgrupoIdDeEquipo(grupo: GrupoWa, clave: string): string {
+  const s = subgruposDe(grupo).find((sg) => (sg.rowKeys || []).includes(clave));
+  return s?.id || '';
+}
 type HistorialGrupo = { jid: string; texto: string; tipo: string; at: string };
 
 function claveEquipo(d: DispositivoUltimoEstado) {
@@ -265,6 +300,56 @@ export default function WhatsAppAlertas() {
       rowKeys: grupo.rowKeys.filter((x) => x !== clave),
       alertasAutomaticas: alertasDe(grupo).filter((x) => x !== clave),
       rowKeysSegunda: (grupo.rowKeysSegunda || []).filter((x) => x !== clave),
+      subgrupos: subgruposDe(grupo).map((sg) => ({
+        ...sg,
+        rowKeys: (sg.rowKeys || []).filter((x) => x !== clave),
+      })),
+    });
+  }
+
+  function asignarSubgrupo(grupo: GrupoWa, clave: string, subId: string) {
+    const lista = subgruposDe(grupo).map((sg) => ({
+      ...sg,
+      rowKeys: (sg.rowKeys || []).filter((x) => x !== clave),
+    }));
+    if (subId) {
+      const idx = lista.findIndex((sg) => sg.id === subId);
+      if (idx >= 0) {
+        lista[idx] = {
+          ...lista[idx],
+          rowKeys: [...new Set([...(lista[idx].rowKeys || []), clave])],
+        };
+      }
+    }
+    patchGrupo(grupo.jid, { subgrupos: lista });
+  }
+
+  function crearSubgrupo(grupo: GrupoWa) {
+    const n = subgruposDe(grupo).length + 1;
+    const nombre = `Subgrupo ${n}`;
+    patchGrupo(grupo.jid, {
+      subgrupos: [
+        ...subgruposDe(grupo),
+        {
+          id: nuevoSubgrupoId(),
+          nombre,
+          etiqueta: nombre,
+          rowKeys: [],
+          avisoUrgente: { activo: false, contactos: [] },
+        },
+      ],
+    });
+  }
+
+  function patchSubgrupo(grupo: GrupoWa, subId: string, patch: Partial<SubgrupoWa>) {
+    patchGrupo(grupo.jid, {
+      subgrupos: subgruposDe(grupo).map((sg) => (sg.id === subId ? { ...sg, ...patch } : sg)),
+    });
+  }
+
+  function borrarSubgrupo(grupo: GrupoWa, subId: string) {
+    patchGrupo(grupo.jid, {
+      subgrupos: subgruposDe(grupo).filter((sg) => sg.id !== subId),
     });
   }
 
@@ -794,6 +879,81 @@ export default function WhatsAppAlertas() {
                           </div>
                         </div>
                         <div>
+                          <div className="mb-1 flex items-center justify-between gap-2">
+                            <p className="text-xs font-medium">Subgrupos (opcional)</p>
+                            <Button type="button" variant="outline" className="h-7 px-2 text-xs" onClick={() => crearSubgrupo(grupo)}>
+                              Crear subgrupo
+                            </Button>
+                          </div>
+                          <p className="mb-2 text-xs text-muted-foreground">
+                            Divida los equipos de este mismo chat en particiones con etiqueta propia en el mensaje
+                            (ej. Zona Norte). Los umbrales y menciones siguen siendo del grupo. La cadena de llamadas
+                            urgentes por subgrupo se configura en la pestaña Aviso urgente.
+                          </p>
+                          {subgruposDe(grupo).length === 0 ? (
+                            <p className="mb-3 rounded border border-dashed px-2 py-2 text-xs text-muted-foreground">
+                              Sin subgrupos: todos los avisos usan la etiqueta del grupo completo.
+                            </p>
+                          ) : (
+                            <div className="mb-3 space-y-2">
+                              {subgruposDe(grupo).map((sg) => (
+                                <div key={sg.id} className="rounded border p-2">
+                                  <div className="flex flex-wrap items-end gap-2">
+                                    <label className="text-xs">
+                                      Nombre
+                                      <Input
+                                        className="mt-1 h-8"
+                                        value={sg.nombre}
+                                        onChange={(e) => {
+                                          const nombre = e.target.value.slice(0, 40);
+                                          patchSubgrupo(grupo, sg.id, {
+                                            nombre,
+                                            etiqueta: sg.etiqueta === sg.nombre ? nombre : sg.etiqueta,
+                                          });
+                                        }}
+                                      />
+                                    </label>
+                                    <label className="text-xs">
+                                      Etiqueta en mensaje
+                                      <Input
+                                        className="mt-1 h-8"
+                                        value={sg.etiqueta}
+                                        onChange={(e) =>
+                                          patchSubgrupo(grupo, sg.id, { etiqueta: e.target.value.slice(0, 40) })
+                                        }
+                                      />
+                                    </label>
+                                    <span className="pb-2 text-[11px] text-muted-foreground">
+                                      {(sg.rowKeys || []).filter((k) => grupo.rowKeys.includes(k)).length} equipo(s)
+                                    </span>
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      className="h-8 px-2 text-xs text-red-700"
+                                      onClick={() => borrarSubgrupo(grupo, sg.id)}
+                                    >
+                                      Eliminar
+                                    </Button>
+                                  </div>
+                                  {sg.etiqueta ? (
+                                    <p className="mt-1 text-[11px] text-muted-foreground">
+                                      En el aviso: *[{sg.etiqueta}]*
+                                    </p>
+                                  ) : null}
+                                </div>
+                              ))}
+                              <p className="text-[11px] text-muted-foreground">
+                                Sin asignar:{' '}
+                                {
+                                  grupo.rowKeys.filter((k) => !subgruposDe(grupo).some((sg) => (sg.rowKeys || []).includes(k)))
+                                    .length
+                                }{' '}
+                                equipo(s) · usan contactos urgentes del grupo.
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                        <div>
                           <p className="text-xs font-medium mb-1">Añadir dispositivos</p>
                           <p className="mb-2 text-xs text-muted-foreground">
                             El selector usa los dos: grupos de correo ({gruposCorreo.filter((g) => g.origen !== 'administracion').length}) y grupos de Administración ({gruposCorreo.filter((g) => g.origen === 'administracion').length}). Agregue uno y después el otro; cada uno suma sus equipos.
@@ -881,7 +1041,7 @@ export default function WhatsAppAlertas() {
                               <p className="px-2 py-1 text-[11px] font-medium text-muted-foreground">Agregados</p>
                             )}
                             {huerfanos.map((clave) => (
-                              <div key={clave} className="flex items-center gap-2 border-b px-2 py-1 text-xs">
+                              <div key={clave} className="flex flex-wrap items-center gap-2 border-b px-2 py-1 text-xs">
                                 <input
                                   type="checkbox"
                                   checked
@@ -889,6 +1049,21 @@ export default function WhatsAppAlertas() {
                                   onChange={() => quitarEquipo(grupo, clave)}
                                 />
                                 <span className="min-w-0 flex-1 truncate">{etiquetaDe(clave)}</span>
+                                {subgruposDe(grupo).length > 0 && (
+                                  <select
+                                    className="h-7 shrink-0 rounded border bg-background px-1 text-[11px]"
+                                    aria-label="Subgrupo"
+                                    value={subgrupoIdDeEquipo(grupo, clave)}
+                                    onChange={(e) => asignarSubgrupo(grupo, clave, e.target.value)}
+                                  >
+                                    <option value="">Sin subgrupo</option>
+                                    {subgruposDe(grupo).map((sg) => (
+                                      <option key={sg.id} value={sg.id}>
+                                        {sg.etiqueta || sg.nombre}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
                                 {grupo.segundaActiva === true && (
                                   <select
                                     className="h-7 shrink-0 rounded border bg-background px-1 text-[11px]"
@@ -913,7 +1088,7 @@ export default function WhatsAppAlertas() {
                             {agregados.map((d) => {
                               const clave = claveEquipo(d);
                               return (
-                                <div key={clave} className="flex items-center gap-2 border-b px-2 py-1 text-xs">
+                                <div key={clave} className="flex flex-wrap items-center gap-2 border-b px-2 py-1 text-xs">
                                   <input
                                     type="checkbox"
                                     checked
@@ -921,6 +1096,21 @@ export default function WhatsAppAlertas() {
                                     onChange={() => quitarEquipo(grupo, clave)}
                                   />
                                   <span className="min-w-0 flex-1 truncate">{etiquetaDe(clave, d)}</span>
+                                  {subgruposDe(grupo).length > 0 && (
+                                    <select
+                                      className="h-7 shrink-0 rounded border bg-background px-1 text-[11px]"
+                                      aria-label="Subgrupo"
+                                      value={subgrupoIdDeEquipo(grupo, clave)}
+                                      onChange={(e) => asignarSubgrupo(grupo, clave, e.target.value)}
+                                    >
+                                      <option value="">Sin subgrupo</option>
+                                      {subgruposDe(grupo).map((sg) => (
+                                        <option key={sg.id} value={sg.id}>
+                                          {sg.etiqueta || sg.nombre}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
                                   {grupo.segundaActiva === true && (
                                     <select
                                       className="h-7 shrink-0 rounded border bg-background px-1 text-[11px]"
@@ -965,7 +1155,11 @@ export default function WhatsAppAlertas() {
                             {alertasDe(grupo).filter((k) => grupo.rowKeys.includes(k)).length} con alerta automática
                             {grupo.segundaActiva === true
                               ? ` · ${(grupo.rowKeysSegunda || []).filter((k) => grupo.rowKeys.includes(k)).length} en configuración 2`
-                              : ''}.
+                              : ''}
+                            {subgruposDe(grupo).length
+                              ? ` · ${subgruposDe(grupo).length} subgrupo(s)`
+                              : ''}
+                            .
                           </p>
                         </div>
 

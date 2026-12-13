@@ -126,11 +126,13 @@ export function effectiveEnRangoFromDispositivo(dispositivo, rangoOpts = null) {
 /**
  * Solo temperatura (return_air vs setpoint), sin tratar defrost como en rango.
  * Usado para anclar el incidente continuo y el correo «volvió a rango».
+ *
+ * Se mide el retorno también con power_state 0: un apagado falso o reciente no debe
+ * cortar un episodio fuera de rango más largo (la telemetría sigue llegando).
+ * `powerStateEfectivo` ya corrige falsos apagados con fases en consumo.
  */
 export function rowEnRangoTemperaturaParaAlerta(row, rangoOpts = null) {
   if (row == null) return null;
-  // power_state 0 con fases consumiendo es un falso apagado: igual se mide el retorno.
-  if (powerStateEfectivo(row, row.codigo) === 0) return null;
   const crudo = numeroLectura(row.return_air);
   const ret = temperaturaCajaValida(row.return_air);
   if (crudo != null && ret == null) return null;
