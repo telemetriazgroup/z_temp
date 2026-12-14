@@ -203,27 +203,27 @@ function cadenaDesdeContactos(contactos: ContactoAu[]): {
   };
 }
 
-function contactosDesdeCadena(cadena: {
-  nombre: string;
-  principal: string;
-  respaldos: string[];
-  alcance: Alcance;
-}): ContactoAu[] {
-  const principal = String(cadena.principal || '').replace(/[^\d]/g, '');
-  if (principal.length < 8) return [];
-  const respaldos = (cadena.respaldos || [])
-    .map((r) => String(r || '').replace(/[^\d]/g, ''))
-    .filter((r) => r.length >= 8 && r !== principal)
-    .filter((r, i, arr) => arr.indexOf(r) === i)
-    .slice(0, 4);
+/** Conserva borrador al escribir (no exige 8 dígitos hasta Guardar / API). */
+function contactosDesdeCadena(
+  cadena: {
+    nombre: string;
+    principal: string;
+    respaldos: string[];
+    alcance: Alcance;
+  },
+  idEstable?: string
+): ContactoAu[] {
+  const principal = String(cadena.principal || '');
+  const respaldos = [...(cadena.respaldos || []).map((r) => String(r || ''))];
+  while (respaldos.length < 4) respaldos.push('');
   return [
     {
-      id: nuevoContactoId(),
+      id: idEstable || nuevoContactoId(),
       nombre: String(cadena.nombre || '').slice(0, 40),
       telefono: principal,
       alcance: cadena.alcance || 'ambos',
       numeroRespaldo: respaldos[0] || '',
-      numerosRespaldo: respaldos,
+      numerosRespaldo: respaldos.slice(0, 4),
     },
   ];
 }
@@ -545,14 +545,17 @@ export function AvisoUrgentePanel({
     if (!grupo) return;
     if (subActual) {
       const sync = syncContactos(next);
+      // Persistir borradores (sync.contactos), no solo los válidos ≥8 dígitos.
       onGruposChange(grupo.jid, {
         subgrupos: subgruposDe(grupo).map((sg) =>
           sg.id === subActual.id
             ? {
                 ...sg,
                 avisoUrgente: {
-                  activo: sync.contactosLlamada.length > 0,
-                  contactos: sync.contactosLlamada,
+                  activo:
+                    sync.contactosLlamada.length > 0 ||
+                    sync.contactos.some((c) => String(c.telefono || '').replace(/\D/g, '').length > 0),
+                  contactos: sync.contactos,
                   contactosLlamada: sync.contactosLlamada,
                   contactosDm: sync.contactosDm,
                 },
@@ -577,7 +580,8 @@ export function AvisoUrgentePanel({
     alcance: Alcance;
   }) {
     if (!grupo || !subActual) return;
-    const lista = contactosDesdeCadena(cadena);
+    const idEstable = contactosSub[0]?.id || nuevoContactoId();
+    const lista = contactosDesdeCadena(cadena, idEstable);
     const sync = syncContactos(lista);
     onGruposChange(grupo.jid, {
       subgrupos: subgruposDe(grupo).map((sg) =>
@@ -585,8 +589,10 @@ export function AvisoUrgentePanel({
           ? {
               ...sg,
               avisoUrgente: {
-                activo: sync.contactosLlamada.length > 0,
-                contactos: sync.contactosLlamada,
+                activo:
+                  sync.contactosLlamada.length > 0 ||
+                  String(cadena.principal || '').replace(/\D/g, '').length > 0,
+                contactos: sync.contactos,
                 contactosLlamada: sync.contactosLlamada,
                 contactosDm: sync.contactosDm,
               },
