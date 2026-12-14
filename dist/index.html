@@ -1,16 +1,30 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ZTRACK Temperature Monitoring Platform</title>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('ztrack_theme');
+          if (t === 'dark') document.documentElement.classList.add('dark');
+          else document.documentElement.classList.remove('dark');
+        } catch (e) {}
+        // Evita quedarse en /reefer (sin slash): la SPA vive en /reefer/
+        try {
+          var p = location.pathname;
+          if (p === '/reefer') {
+            location.replace('/reefer/' + location.search + location.hash);
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <script type="module" crossorigin src="/reefer/assets/index-9aLhi8r5.js"></script>
+    <link rel="stylesheet" crossorigin href="/reefer/assets/index-7S2PVKxU.css">
+  </head>
 
-  <!DOCTYPE html>
-  <html lang="en">
-    <head>
-      <meta charset="UTF-8" />
-      <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-      <title>ZTRACK Temperature Monitoring Platform</title>
-      <script type="module" crossorigin src="/assets/index-CfJ5Z4xE.js"></script>
-      <link rel="stylesheet" crossorigin href="/assets/index-x-ZZyCZE.css">
-    </head>
-
-    <body>
-      <div id="root"></div>
-    </body>
-  </html>
-  
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

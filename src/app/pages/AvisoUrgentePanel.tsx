@@ -865,7 +865,7 @@ export function AvisoUrgentePanel({
                         telefono: '',
                         alcance: 'ambos',
                         numeroRespaldo: '',
-                        numerosRespaldo: [],
+                        numerosRespaldo: ['', '', '', ''],
                       },
                     ])
                   }
@@ -874,78 +874,91 @@ export function AvisoUrgentePanel({
                 </Button>
               </div>
               <p className="text-[11px] text-muted-foreground">
-                Fallback para equipos sin subgrupo o subgrupo sin cadena. En subgrupo puede definir
-                hasta 4 respaldos en una sola llamada API.
+                Cada contacto envía un POST con su número principal y hasta 4 respaldos
+                (`numero` + `numeros_respaldo`), igual que la API de llamadas.
               </p>
               {contactos.length === 0 && (
                 <p className="text-xs text-amber-700">Aún no hay contactos. Agregue al menos uno.</p>
               )}
               <div className="space-y-2">
-                {contactos.map((c, i) => (
-                  <div
-                    key={c.id || `fila-${i}`}
-                    className="grid gap-2 rounded-md border bg-muted/20 p-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,7rem)_minmax(0,9rem)_minmax(0,9rem)_minmax(0,1fr)_auto]"
-                  >
-                    <label className="text-[11px]">
-                      Nombre
-                      <Input
-                        className="mt-0.5 h-8"
-                        placeholder="Luis"
-                        value={c.nombre || ''}
-                        onChange={(e) => patchContacto(i, { nombre: e.target.value })}
-                      />
-                    </label>
-                    <label className="text-[11px]">
-                      Número
-                      <Input
-                        className="mt-0.5 h-8 font-mono"
-                        placeholder="929467505"
-                        value={c.telefono}
-                        onChange={(e) => patchContacto(i, { telefono: e.target.value })}
-                      />
-                    </label>
-                    <label className="text-[11px]">
-                      Respaldo (opcional)
-                      <Input
-                        className="mt-0.5 h-8 font-mono"
-                        placeholder="vacío = sin respaldo"
-                        value={c.numeroRespaldo || ''}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          const rest = (c.numerosRespaldo || []).slice(1);
-                          patchContacto(i, {
-                            numeroRespaldo: v,
-                            numerosRespaldo: v ? [v, ...rest] : rest,
-                          });
-                        }}
-                      />
-                    </label>
-                    <label className="text-[11px]">
-                      Avisa por
-                      <select
-                        className="mt-0.5 block h-8 w-full rounded-md border bg-background px-2 text-sm"
-                        value={c.alcance || 'ambos'}
-                        onChange={(e) =>
-                          patchContacto(i, { alcance: e.target.value as Alcance })
-                        }
-                      >
-                        <option value="ambos">Ambos (rango + apagado/cobertura)</option>
-                        <option value="apagado">Solo apagado / sin cobertura</option>
-                        <option value="fuera_rango">Solo fuera de rango</option>
-                      </select>
-                    </label>
-                    <div className="flex items-end">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setContactos(contactos.filter((_, j) => j !== i))}
-                      >
-                        Quitar
-                      </Button>
+                {contactos.map((c, i) => {
+                  const resp = [...(c.numerosRespaldo || [])];
+                  if (c.numeroRespaldo && !resp.includes(c.numeroRespaldo)) resp.unshift(c.numeroRespaldo);
+                  while (resp.length < 4) resp.push('');
+                  const respaldosUi = resp.slice(0, 4);
+                  return (
+                    <div
+                      key={c.id || `fila-${i}`}
+                      className="space-y-2 rounded-md border bg-muted/20 p-2"
+                    >
+                      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,8rem)_minmax(0,10rem)_minmax(0,1fr)_auto]">
+                        <label className="text-[11px]">
+                          Nombre
+                          <Input
+                            className="mt-0.5 h-8"
+                            placeholder="Luis"
+                            value={c.nombre || ''}
+                            onChange={(e) => patchContacto(i, { nombre: e.target.value })}
+                          />
+                        </label>
+                        <label className="text-[11px]">
+                          Número (principal)
+                          <Input
+                            className="mt-0.5 h-8 font-mono"
+                            placeholder="51929467505"
+                            value={c.telefono}
+                            onChange={(e) => patchContacto(i, { telefono: e.target.value })}
+                          />
+                        </label>
+                        <label className="text-[11px]">
+                          Avisa por
+                          <select
+                            className="mt-0.5 block h-8 w-full rounded-md border bg-background px-2 text-sm"
+                            value={c.alcance || 'ambos'}
+                            onChange={(e) =>
+                              patchContacto(i, { alcance: e.target.value as Alcance })
+                            }
+                          >
+                            <option value="ambos">Ambos (rango + apagado/cobertura)</option>
+                            <option value="apagado">Solo apagado / sin cobertura</option>
+                            <option value="fuera_rango">Solo fuera de rango</option>
+                          </select>
+                        </label>
+                        <div className="flex items-end">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setContactos(contactos.filter((_, j) => j !== i))}
+                          >
+                            Quitar
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                        {[0, 1, 2, 3].map((ri) => (
+                          <label key={`r-${i}-${ri}`} className="text-[11px]">
+                            Respaldo {ri + 1}
+                            <Input
+                              className="mt-0.5 h-8 font-mono"
+                              placeholder="opcional"
+                              value={respaldosUi[ri] || ''}
+                              onChange={(e) => {
+                                const next = [...respaldosUi];
+                                next[ri] = e.target.value;
+                                const limpios = next.map((x) => String(x || ''));
+                                patchContacto(i, {
+                                  numeroRespaldo: limpios[0] || '',
+                                  numerosRespaldo: limpios,
+                                });
+                              }}
+                            />
+                          </label>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
             )}
