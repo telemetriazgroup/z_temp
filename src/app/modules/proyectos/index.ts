@@ -4,6 +4,8 @@ export {
   createProyecto,
   updateProyectoOnServer,
   deleteProyectoOnServer,
+  ensureNationalUsaProyecto,
+  uploadPlanoProyecto,
 } from './proyectosApi';
 export {
   buildUbicacionIndex,

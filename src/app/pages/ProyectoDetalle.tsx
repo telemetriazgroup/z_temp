@@ -53,7 +53,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../components/ui/dialog';
-import { ArrowLeft, Boxes, Map, Save } from 'lucide-react';
+import { ArrowLeft, Boxes, Map as MapIcon, Save } from 'lucide-react';
 
 const SIN_ASIGNAR = 'SIN ASIGNAR';
 
@@ -207,7 +207,7 @@ export default function ProyectoDetalle() {
             </Link>
           </Button>
           <h1 className="text-2xl sm:text-3xl font-bold flex items-center gap-2">
-            <Map className="h-7 w-7" />
+            <MapIcon className="h-7 w-7" />
             {proyecto.nombre}
           </h1>
           {proyecto.descripcion && (

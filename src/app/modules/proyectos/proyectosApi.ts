@@ -48,6 +48,43 @@ export async function createProyecto(
   return body.data;
 }
 
+/** Restaura NATIONAL USA – V01 con plano calibrado, grupos 4XL/3XL y 5 IMEI. */
+export async function ensureNationalUsaProyecto(
+  actingUser: string
+): Promise<Proyecto> {
+  const res = await fetch(`${BASE}/proyectos/ensure-national-usa`, {
+    method: 'POST',
+    headers: headers(actingUser),
+    body: '{}',
+  });
+  const body = await parseRes<{ data: Proyecto }>(res);
+  return body.data;
+}
+
+/** Sube PNG/JPG/WebP del plano; devuelve URL servida por la API. */
+export async function uploadPlanoProyecto(
+  file: File,
+  actingUser: string
+): Promise<{ filename: string; url: string }> {
+  const dataBase64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? '');
+      const b64 = result.includes(',') ? result.split(',')[1] ?? '' : result;
+      resolve(b64);
+    };
+    reader.onerror = () => reject(new Error('No se pudo leer el archivo'));
+    reader.readAsDataURL(file);
+  });
+  const res = await fetch(`${BASE}/proyectos/plano`, {
+    method: 'POST',
+    headers: headers(actingUser),
+    body: JSON.stringify({ filename: file.name, dataBase64 }),
+  });
+  const body = await parseRes<{ data: { filename: string; url: string } }>(res);
+  return body.data;
+}
+
 export async function updateProyectoOnServer(
   id: string,
   patch: Partial<Proyecto>,

@@ -32,6 +32,25 @@ export function writeJson(name, data) {
   fs.renameSync(tmp, fp);
 }
 
+/** Escribe un binario bajo DATA_DIR (p. ej. `planos/foo.png`). */
+export function writeBinary(relativePath, buffer) {
+  const fp = filePath(relativePath);
+  ensureDir();
+  const dir = path.dirname(fp);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(fp, buffer);
+  return fp;
+}
+
+export function resolveDataPath(relativePath) {
+  return filePath(relativePath);
+}
+
+export function dataDir() {
+  ensureDir();
+  return DATA_DIR;
+}
+
 export function uid(prefix) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }

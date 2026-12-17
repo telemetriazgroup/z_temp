@@ -1,8 +1,12 @@
 import express from 'express';
 import nodemailer from 'nodemailer';
+import fs from 'fs';
+import path from 'path';
 import {
   readJson,
   writeJson,
+  writeBinary,
+  resolveDataPath,
   uid,
   todayKey,
   yesterdayKey,
@@ -98,6 +102,7 @@ import {
   deleteProyecto,
   proyectoVisibleToActor,
 } from './lib/proyectosRepository.js';
+import { ensureNationalUsaProyecto } from './lib/proyectoNationalUsaSeed.js';
 import {
   getAyudaSoporte,
   saveAyudaSoporte,
@@ -1010,6 +1015,58 @@ app.delete('/reefer/api/correo/grupos-equipos/:id', (req, res) => {
   }
 });
 
+/** Subida de imagen de plano (superadmin). Guarda en data/planos/. */
+app.post('/reefer/api/correo/proyectos/plano', (req, res) => {
+  try {
+    if (!requireSuperUser(req, res)) return;
+    const rawName = String(req.body?.filename ?? 'plano.png').trim();
+    const base64 = String(req.body?.dataBase64 ?? '').replace(/^data:[^;]+;base64,/, '');
+    if (!base64) {
+      return res.status(400).json({ ok: false, error: 'Imagen vacía' });
+    }
+    const safeBase = rawName
+      .replace(/[^a-zA-Z0-9._-]+/g, '-')
+      .replace(/^\.+/, '')
+      .slice(0, 80) || 'plano';
+    const extMatch = /\.(png|jpe?g|webp)$/i.exec(safeBase);
+    const ext = extMatch ? extMatch[0].toLowerCase().replace('jpeg', 'jpg') : '.png';
+    const stem = extMatch ? safeBase.slice(0, -extMatch[0].length) : safeBase;
+    const filename = `${stem || 'plano'}-${Date.now()}${ext === '.jpeg' ? '.jpg' : ext}`;
+    const buf = Buffer.from(base64, 'base64');
+    if (buf.length < 32 || buf.length > 12 * 1024 * 1024) {
+      return res.status(400).json({ ok: false, error: 'Tamaño de imagen inválido' });
+    }
+    writeBinary(path.join('planos', filename), buf);
+    const url = `/reefer/api/correo/planos/${encodeURIComponent(filename)}`;
+    auditActorEvent(req, {
+      action: 'proyecto.plano_upload',
+      module: 'proyectos',
+      summary: `Subió plano ${filename}`,
+      detail: { filename, bytes: buf.length },
+    });
+    res.json({ ok: true, data: { filename, url } });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
+/** Sirve planos subidos (persistidos en volumen data/). */
+app.get('/reefer/api/correo/planos/:filename', (req, res) => {
+  try {
+    const name = String(req.params.filename ?? '').replace(/[/\\]/g, '');
+    if (!name || name.includes('..')) {
+      return res.status(400).json({ ok: false, error: 'Nombre inválido' });
+    }
+    const fp = resolveDataPath(path.join('planos', name));
+    if (!fs.existsSync(fp)) {
+      return res.status(404).json({ ok: false, error: 'Plano no encontrado' });
+    }
+    res.sendFile(fp);
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
 /** Proyectos: plano + contenedores + IMEI por zona */
 app.get('/reefer/api/correo/proyectos', (req, res) => {
   try {
@@ -1036,6 +1093,27 @@ app.get('/reefer/api/correo/proyectos/:id', (req, res) => {
     res.json({ ok: true, data: p });
   } catch (e) {
     res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+/** Restaura/actualiza el proyecto plantilla NATIONAL USA – V01 (plano + 5 IMEI). */
+app.post('/reefer/api/correo/proyectos/ensure-national-usa', (req, res) => {
+  try {
+    if (!requireSuperUser(req, res)) return;
+    const data = ensureNationalUsaProyecto();
+    auditActorEvent(req, {
+      action: 'proyecto.ensure_national_usa',
+      module: 'proyectos',
+      summary: 'Restauró plantilla NATIONAL USA – V01',
+      targetId: data.id,
+      detail: {
+        contenedores: data.contenedores?.length ?? 0,
+        groupIds: data.groupIds,
+      },
+    });
+    res.json({ ok: true, data });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message });
   }
 });
 
@@ -1646,6 +1724,14 @@ app.use(
 
 app.listen(PORT, '0.0.0.0', () => {
   ensureUserRegistry();
+  try {
+    const p = ensureNationalUsaProyecto();
+    console.log(
+      `[proyectos] NATIONAL USA – V01 listo · ${p.contenedores?.length ?? 0} zonas · grupos ${p.groupIds?.join(',')}`
+    );
+  } catch (e) {
+    console.warn('[proyectos] seed NATIONAL USA:', e.message);
+  }
   console.log(`ZTRACK correo API :${PORT} · ciclo cada ${POLL_MS / 1000}s`);
   // Una sola cadena de migración (analisis → dashboard). Evita CREATE TABLE
   // concurrente que dispara pg_type_typname_nsp_index.
