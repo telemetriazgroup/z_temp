@@ -62,12 +62,14 @@ import {
   rangoUltimasHorasInTz,
   resolveDisplayTimeZone,
 } from '../lib/telemetryTimezone';
-import {
-  normalizeTemperaturaUnidad,
-  unidadSimbolo,
-} from '../lib/temperatureUnit';
+import { normalizeTemperaturaUnidad } from '../lib/temperatureUnit';
 import { TempConTendencia } from './TempConTendencia';
 import { useAuth } from '../AuthContext';
+import { useLocale, useT } from '../i18n';
+import {
+  historialFieldLabel,
+  historialPresetLabel,
+} from '../modules/historialVista/fieldLabels';
 import { postAuditEvent, clampRangeToAccess, userAccessFromForImei } from '../modules/usuario';
 import { AUDIT_ACTIONS } from '../modules/usuario/auditActions';
 import {
@@ -76,7 +78,6 @@ import {
   defaultHistorialVistaPrefs,
   fetchHistorialVistaPrefs,
   fieldDefForTableKey,
-  HISTORIAL_PRESETS,
   readVistaPrefsLocal,
   resolveTableColumnKeys,
   saveHistorialVistaPrefs,
@@ -140,6 +141,8 @@ export function HistorialOficialDetalle({
   onMuestraReciente,
   recargaLecturas = 0,
 }: Props) {
+  const t = useT();
+  const { intlLocale, locale } = useLocale();
   const { user } = useAuth();
   const esSuperUser = user?.superUser === true;
   const tempUnidad = normalizeTemperaturaUnidad(user?.temperaturaUnidad);
@@ -718,16 +721,22 @@ export function HistorialOficialDetalle({
   );
 
   const chartSeries = useMemo(() => {
-    const sym = unidadSimbolo(tempUnidad);
+    const labelByKey: Record<string, string> = {};
+    for (const key of vistaPrefs.chartKeys) {
+      labelByKey[key] = historialFieldLabel(key, t);
+    }
     return seriesFromChartKeys(vistaPrefs.chartKeys, {
       colorOverrides: vistaPrefs.chartColors,
       labelKeys: vistaPrefs.labelKeys,
-    }).map((s) => (s.axis === 'temp' ? { ...s, unit: sym } : s));
+      labelByKey,
+      tempUnidad,
+    });
   }, [
     vistaPrefs.chartKeys,
     vistaPrefs.chartColors,
     vistaPrefs.labelKeys,
     tempUnidad,
+    t,
   ]);
 
   const chartData = useMemo(
@@ -771,10 +780,7 @@ export function HistorialOficialDetalle({
     };
   }, [codigo, imei]);
 
-  const presetLabel =
-    vistaPrefs.preset === 'CUSTOM'
-      ? 'Personalizado'
-      : HISTORIAL_PRESETS[vistaPrefs.preset]?.label ?? vistaPrefs.preset;
+  const presetLabel = historialPresetLabel(vistaPrefs.preset, t);
 
   const guardarVistaPrefs = useCallback(
     async (prefs: HistorialVistaPrefs) => {
@@ -884,14 +890,16 @@ export function HistorialOficialDetalle({
         <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between space-y-0">
           <div>
             <CardTitle className="text-lg">
-              {embedded ? 'Monitoreo y análisis' : 'Historial oficial'}
+              {embedded
+                ? t('equipo.monitoringAnalysis')
+                : t('equipo.officialHistory')}
             </CardTitle>
             <p className="text-sm text-muted-foreground font-normal mt-1">
               {embedded
-                ? `Últimas ${HORAS_DEFECTO} h de la última transmisión · ${nombreContenedor} · ${displayTz.label}`
+                ? `${t('equipo.last12h')} · ${nombreContenedor} · ${displayTz.label}`
                 : (
                   <>
-                    Telemetría certificada ·{' '}
+                    {t('equipo.telemetry')} ·{' '}
                     <span className="font-mono">{codigo}</span> · {displayTz.label}
                   </>
                 )}
@@ -906,7 +914,7 @@ export function HistorialOficialDetalle({
               title={`Vista: ${presetLabel}`}
             >
               <Settings2 className="h-4 w-4 mr-1" />
-              Configurar vista
+              {t('equipo.configureView')}
             </Button>
             <Button
               type="button"
@@ -914,10 +922,10 @@ export function HistorialOficialDetalle({
               variant="outline"
               disabled={cargando}
               onClick={() => void cargarUltimasHoras()}
-              title="Últimas 12 h de la última transmisión guardada"
+              title={t('equipo.last12hTitle')}
             >
               <RefreshCw className={cn('h-4 w-4 mr-1', cargando && 'animate-spin')} />
-              Últimas {HORAS_DEFECTO} h
+              {t('equipo.last12h')}
             </Button>
             <Button
               type="button"
@@ -928,7 +936,7 @@ export function HistorialOficialDetalle({
               title="Pide a la API externa solo lo posterior a la última lectura guardada"
             >
               <Radio className={cn('h-4 w-4 mr-1', enVivoCargando && 'animate-pulse')} />
-              En vivo
+              {t('equipo.live')}
             </Button>
             <Button
               type="button"
@@ -937,7 +945,7 @@ export function HistorialOficialDetalle({
               onClick={() => setReporteInternoOpen(true)}
             >
               <FileBarChart2 className="h-4 w-4 mr-1" />
-              Reporte interno
+              {t('equipo.internalReport')}
             </Button>
             {esSuperUser && (
               <Button
@@ -1072,15 +1080,14 @@ export function HistorialOficialDetalle({
             className={cn('rounded-lg border bg-muted/30 p-4 space-y-4', embedded && 'p-3')}
           >
             <p className="text-sm font-medium">
-              Búsqueda por fecha ({displayTz.label})
+              {t('historial.searchByDate', { tz: displayTz.label })}
             </p>
             <p className="text-xs text-muted-foreground">
-              Horas de pared en {displayTz.label}. La consulta a la API usa GMT-5
-              (fuente de telemetría).
+              {t('historial.searchHint', { tz: displayTz.label })}
             </p>
             {accessFrom && (
               <p className="text-xs text-amber-700 dark:text-amber-400">
-                Acceso a datos de este equipo desde {accessFrom}.
+                {t('historial.accessFrom', { from: accessFrom })}
               </p>
             )}
             {accessNotice && (
@@ -1088,7 +1095,7 @@ export function HistorialOficialDetalle({
             )}
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <div className="space-y-2">
-                <Label htmlFor="hist-desde">Fecha inicial</Label>
+                <Label htmlFor="hist-desde">{t('historial.dateFrom')}</Label>
                 <Input
                   id="hist-desde"
                   type="datetime-local"
@@ -1098,7 +1105,7 @@ export function HistorialOficialDetalle({
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="hist-hasta">Fecha final</Label>
+                <Label htmlFor="hist-hasta">{t('historial.dateTo')}</Label>
                 <Input
                   id="hist-hasta"
                   type="datetime-local"
@@ -1114,7 +1121,7 @@ export function HistorialOficialDetalle({
                   disabled={cargando}
                 >
                   <Search className="h-4 w-4 mr-2" />
-                  Buscar
+                  {t('historial.search')}
                 </Button>
                 {filtroVistaMs != null && (
                   <Button
@@ -1126,7 +1133,7 @@ export function HistorialOficialDetalle({
                       setPage(1);
                     }}
                   >
-                    Ver todo lo cargado
+                    {t('historial.viewAllLoaded')}
                   </Button>
                 )}
               </div>
@@ -1137,7 +1144,7 @@ export function HistorialOficialDetalle({
             <section className="flex min-h-[420px] items-center justify-center rounded-md border bg-background">
               <OsoEspera
                 tamano="md"
-                mensaje="Cargando lecturas"
+                mensaje={t('historial.loadingReadings')}
                 detalle={rangoEscrito}
               />
             </section>
@@ -1151,7 +1158,7 @@ export function HistorialOficialDetalle({
                 className="px-2 h-auto text-destructive"
                 onClick={() => void ejecutarBusqueda()}
               >
-                Reintentar
+                {t('inicio.retry')}
               </Button>
             </div>
           )}
@@ -1160,34 +1167,40 @@ export function HistorialOficialDetalle({
             <>
               {respuesta.data.total_datos != null && (
                 <p className="text-xs text-muted-foreground">
-                  Ventana:{' '}
-                  {formatDateTimeInTz(
-                    parseDatetimeLocalInTz(desdeStr, displayTz),
-                    displayTz.iana
-                  )}{' '}
-                  —{' '}
-                  {formatDateTimeInTz(
-                    parseDatetimeLocalInTz(hastaStr, displayTz),
-                    displayTz.iana
-                  )}{' '}
-                  ({displayTz.label})
+                  {t('historial.window', {
+                    from: formatDateTimeInTz(
+                      parseDatetimeLocalInTz(desdeStr, displayTz),
+                      displayTz.iana,
+                      undefined,
+                      intlLocale
+                    ),
+                    to: formatDateTimeInTz(
+                      parseDatetimeLocalInTz(hastaStr, displayTz),
+                      displayTz.iana,
+                      undefined,
+                      intlLocale
+                    ),
+                    tz: displayTz.label,
+                  })}
                   {filtroVistaMs != null
-                    ? ` · Filtro sobre ${datosBase.length} registros en memoria`
-                    : ` · Registros: ${respuesta.data.total_datos}`}
+                    ? ` ${t('historial.filterInMemory', { n: datosBase.length })}`
+                    : ` ${t('historial.records', { n: respuesta.data.total_datos })}`}
                 </p>
               )}
 
               {sinRegistrosApi ? (
                 <p className="text-sm text-muted-foreground py-8 text-center">
-                  No hay datos oficiales para el rango seleccionado.
+                  {t('historial.noOfficialData')}
                 </p>
               ) : (
                 <div className="space-y-8">
                   <section className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-medium">Gráfica histórica</h3>
+                      <h3 className="text-sm font-medium">
+                        {t('historial.historicalChart')}
+                      </h3>
                       <p className="text-xs text-muted-foreground">
-                        Perfil: {presetLabel}
+                        {t('historial.profile', { name: presetLabel })}
                       </p>
                     </div>
                     <HistorialReeferChart
@@ -1204,23 +1217,23 @@ export function HistorialOficialDetalle({
                   </section>
 
                   <section className="space-y-4">
-                    <h3 className="text-sm font-medium">Datos en tabla</h3>
+                    <h3 className="text-sm font-medium">{t('historial.tableData')}</h3>
                     <p className="text-xs text-muted-foreground">
-                      Misma consulta que la gráfica (sin volver a pedir al API).
-                      Fechas en {displayTz.label}. Orden: más reciente arriba.
+                      {t('historial.tableHint', { tz: displayTz.label })}
                     </p>
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                       <p className="text-sm text-muted-foreground">
                         {totalFilas === 0
-                          ? 'Sin registros'
-                          : `Mostrando ${inicioSlice + 1}–${Math.min(
-                              inicioSlice + pageSize,
-                              totalFilas
-                            )} de ${totalFilas}`}
+                          ? t('historial.noRecords')
+                          : t('historial.showing', {
+                              from: inicioSlice + 1,
+                              to: Math.min(inicioSlice + pageSize, totalFilas),
+                              total: totalFilas,
+                            })}
                       </p>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs text-muted-foreground">
-                          Por página
+                          {t('historial.perPage')}
                         </span>
                         <Select
                           value={String(pageSize)}
@@ -1269,14 +1282,18 @@ export function HistorialOficialDetalle({
                         <TableHeader>
                           <TableRow>
                             <TableHead className="whitespace-nowrap text-xs sticky left-0 bg-card z-10">
-                              Fecha
+                              {t('historial.date')}
                             </TableHead>
                             {tableKeysResolved.map((key) => (
                               <TableHead
                                 key={key}
                                 className="whitespace-nowrap text-xs"
                               >
-                                {tableColumnHeader(key, tempUnidad)}
+                                {tableColumnHeader(
+                                  key,
+                                  tempUnidad,
+                                  historialFieldLabel(key, t)
+                                )}
                               </TableHead>
                             ))}
                           </TableRow>
@@ -1301,17 +1318,18 @@ export function HistorialOficialDetalle({
                                   'fecha_registro',
                                   zonaHoraria,
                                   tempUnidad,
-                                  codigo
+                                  codigo,
+                                  intlLocale
                                 )}
                                 {row.regularizacion === true && (
                                   <span className="ml-2 text-[10px] uppercase tracking-wide text-amber-700 dark:text-amber-300">
-                                    Regularización
+                                    {t('historial.regularization')}
                                   </span>
                                 )}
                                 {row.asimilacion === true &&
                                   row.regularizacion !== true && (
                                   <span className="ml-2 text-[10px] uppercase tracking-wide text-sky-700 dark:text-sky-300">
-                                    Asimilado
+                                    {t('historial.assimilated')}
                                   </span>
                                 )}
                               </TableCell>
@@ -1321,7 +1339,8 @@ export function HistorialOficialDetalle({
                                   key,
                                   zonaHoraria,
                                   tempUnidad,
-                                  codigo
+                                  codigo,
+                                  intlLocale
                                 );
                                 const def = fieldDefForTableKey(key);
                                 const tendencia =

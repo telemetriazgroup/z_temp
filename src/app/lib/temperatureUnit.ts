@@ -45,6 +45,28 @@ export function unidadSimbolo(unit: TemperaturaUnidad): string {
   return unit === 'F' ? '°F' : '°C';
 }
 
+/** Diferencia de temperatura: °C → unidad de display (sin offset de 32). */
+export function deltaCelsiusToDisplay(
+  deltaC: unknown,
+  unit: TemperaturaUnidad
+): number | null {
+  const n = toFiniteNumber(deltaC);
+  if (n == null) return null;
+  if (unit === 'F') return (n * 9) / 5;
+  return n;
+}
+
+/** Diferencia en unidad de display → °C (para APIs que esperan Celsius). */
+export function deltaDisplayToCelsius(
+  deltaDisplay: unknown,
+  unit: TemperaturaUnidad
+): number | null {
+  const n = toFiniteNumber(deltaDisplay);
+  if (n == null) return null;
+  if (unit === 'F') return (n * 5) / 9;
+  return n;
+}
+
 /** Tendencia: valor actual vs el punto anterior en el tiempo (más antiguo). */
 export type TempTendencia = 'up' | 'down' | 'flat' | null;
 

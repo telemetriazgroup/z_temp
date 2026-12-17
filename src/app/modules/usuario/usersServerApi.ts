@@ -90,6 +90,7 @@ export async function updateOwnProfileOnServer(
     displayName?: string;
     zonaHoraria?: string;
     temperaturaUnidad?: 'C' | 'F' | string;
+    idioma?: 'es' | 'en' | string;
     avatarUrl?: string;
     cargo?: string;
     nombres?: string;
@@ -98,6 +99,7 @@ export async function updateOwnProfileOnServer(
     correo?: string;
     telefono?: string;
     sexo?: string;
+    verListadoPorGrupos?: boolean;
     currentPassword?: string;
     newPassword?: string;
   },

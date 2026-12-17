@@ -7,6 +7,7 @@ import { AnalisisTelemetriaPanel } from '../components/AnalisisTelemetriaPanel';
 import type {
   DatoOficialHistorial,
   DispositivoUltimoEstado,
+  Proyecto,
   UltimoDatoDispositivo,
 } from '../types';
 import { useAuth } from '../AuthContext';
@@ -21,6 +22,14 @@ import {
   userMayIncidentes,
 } from '../modules/usuario';
 import { imeisDuplicados } from '../modules/administracion/asignacionEquipo';
+import {
+  fetchProyectos,
+  buildUbicacionIndex,
+  lookupUbicacion,
+  type UbicacionEnProyecto,
+} from '../modules/proyectos';
+import { ProyectoUbicacionBtn } from '../components/proyectos/ProyectoUbicacionBtn';
+import { PlanoUbicacionModal } from '../components/proyectos/PlanoUbicacionModal';
 import { AUDIT_ACTIONS } from '../modules/usuario/auditActions';
 import {
   nivelCo2O2Valido,
@@ -52,6 +61,11 @@ import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Card, CardContent } from '../components/ui/card';
 import { cn } from '../components/ui/utils';
+import { useT } from '../i18n';
+import {
+  formatTemperatura,
+  normalizeTemperaturaUnidad,
+} from '../lib/temperatureUnit';
 import {
   ArrowLeft,
   Thermometer,
@@ -317,12 +331,16 @@ function matchPassedDevice(
 }
 
 export default function EquipoDetalle() {
+  const t = useT();
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const imei = searchParams.get('imei') ?? '';
   const codigoParam = searchParams.get('codigo') ?? '';
   const navigate = useNavigate();
   const { user } = useAuth();
+  const tempUnidad = normalizeTemperaturaUnidad(user?.temperaturaUnidad);
+  const [proyectos, setProyectos] = useState<Proyecto[]>([]);
+  const [planoOpen, setPlanoOpen] = useState(false);
   const {
     findDispositivo,
     refreshFleet,
@@ -512,6 +530,30 @@ export default function EquipoDetalle() {
     () => imeisDuplicados(flotaData?.data?.dispositivos ?? []),
     [flotaData]
   );
+
+  useEffect(() => {
+    if (!user?.username) return;
+    let cancelled = false;
+    void fetchProyectos(user.username)
+      .then((list) => {
+        if (!cancelled) setProyectos(list);
+      })
+      .catch(() => {
+        if (!cancelled) setProyectos([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.username]);
+
+  const ubicacionEquipo = useMemo(() => {
+    if (!dispositivo) return undefined as UbicacionEnProyecto | undefined;
+    const index = buildUbicacionIndex(
+      proyectos,
+      flotaData?.data?.dispositivos ?? []
+    );
+    return lookupUbicacion(index, dispositivo, imeisRepetidos);
+  }, [proyectos, flotaData?.data?.dispositivos, dispositivo, imeisRepetidos]);
   const sinAcceso =
     dispositivo != null &&
     user != null &&
@@ -552,10 +594,10 @@ export default function EquipoDetalle() {
         <Button variant="outline" asChild>
           <Link to="/listado">
             <ArrowLeft className="h-4 w-4 mr-2" />
-            Volver al listado
+            {t('equipo.backToList')}
           </Link>
         </Button>
-        <p className="text-muted-foreground">Enlace inválido: falta IMEI.</p>
+        <p className="text-muted-foreground">{t('equipo.invalidImei')}</p>
       </div>
     );
   }
@@ -568,19 +610,19 @@ export default function EquipoDetalle() {
         <Button variant="outline" asChild>
           <Link to="/listado">
             <ArrowLeft className="h-4 w-4 mr-2" />
-            Volver al listado
+            {t('equipo.backToList')}
           </Link>
         </Button>
         <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-6 flex items-start gap-3">
           <AlertCircle className="h-6 w-6 text-destructive shrink-0 mt-0.5" />
           <div>
-            <p className="font-medium text-destructive">{error ?? 'Equipo no encontrado'}</p>
+            <p className="font-medium text-destructive">{error ?? t('equipo.notFound')}</p>
             <Button
               variant="link"
               className="px-0 h-auto mt-2"
               onClick={() => consultarActualizacion(true)}
             >
-              Reintentar
+              {t('inicio.retry')}
             </Button>
           </div>
         </div>
@@ -594,10 +636,10 @@ export default function EquipoDetalle() {
         <Button variant="outline" asChild>
           <Link to="/listado">
             <ArrowLeft className="h-4 w-4 mr-2" />
-            Volver al listado
+            {t('equipo.backToList')}
           </Link>
         </Button>
-        <p className="text-muted-foreground">No tiene permiso para ver este equipo.</p>
+        <p className="text-muted-foreground">{t('equipo.notFound')}</p>
       </div>
     );
   }
@@ -633,7 +675,7 @@ export default function EquipoDetalle() {
         <Button variant="outline" asChild className="w-fit">
           <Link to="/listado">
             <ArrowLeft className="h-4 w-4 mr-2" />
-            Volver al listado
+            {t('equipo.backToList')}
           </Link>
         </Button>
         <Button
@@ -646,7 +688,7 @@ export default function EquipoDetalle() {
           <RefreshCw
             className={cn('h-4 w-4 mr-2', refreshing && 'animate-spin')}
           />
-          Actualizar
+          {t('equipo.refresh')}
         </Button>
       </div>
 
@@ -660,6 +702,15 @@ export default function EquipoDetalle() {
       )}
 
       <div className={puedeIncidentes && pestana === 'incidentes' ? 'hidden' : 'contents'}>
+      {ubicacionEquipo && (
+        <div className="rounded-lg border bg-card px-4 py-3 flex flex-wrap items-center gap-2">
+          <span className="text-sm text-muted-foreground">{t('proyectos.project')}:</span>
+          <ProyectoUbicacionBtn
+            ubicacion={ubicacionEquipo}
+            onOpen={() => setPlanoOpen(true)}
+          />
+        </div>
+      )}
       {!esLayoutReeferControl && (
       <div className="rounded-xl border bg-card p-6 shadow-sm">
         <div className="flex flex-col lg:flex-row lg:items-start gap-6">
@@ -871,6 +922,14 @@ export default function EquipoDetalle() {
           }}
         />
       )}
+      <PlanoUbicacionModal
+        open={planoOpen && ubicacionEquipo != null}
+        onOpenChange={setPlanoOpen}
+        ubicacion={ubicacionEquipo ?? null}
+        dispositivos={flotaData?.data?.dispositivos ?? [dispositivo]}
+        tempUnidad={tempUnidad}
+        deviceLabel={tituloPrincipal}
+      />
     </div>
     </>
   );

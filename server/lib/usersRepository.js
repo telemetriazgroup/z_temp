@@ -9,6 +9,10 @@ import {
   mergeDeviceAccessFromOnAssign,
   todayAccessDate,
 } from './deviceAccessPeriod.js';
+import {
+  tokenCubiertoPorFlota,
+  canonicalizarTokenFlota,
+} from './asignacionEquipo.js';
 
 const USERS_FILE = 'users.json';
 const VALID_ROLES = new Set(['Administrador', 'Monitoreo', 'Solo Vista']);
@@ -49,6 +53,11 @@ function normalizeZonaHoraria(value) {
 function normalizeTemperaturaUnidad(value) {
   const s = String(value ?? 'C').trim().toUpperCase();
   return s === 'F' || s === 'FAHRENHEIT' ? 'F' : 'C';
+}
+
+export function normalizeIdioma(value) {
+  const s = String(value ?? 'es').trim().toLowerCase();
+  return s === 'en' || s === 'english' || s === 'en-us' || s === 'en_us' ? 'en' : 'es';
 }
 
 function optStr(value) {
@@ -132,6 +141,7 @@ export function countUsersCreatedBy(creatorUsername, users = getUsers()) {
 /**
  * Un admin solo puede asignar IMEIs/grupos dentro de su propia flota
  * (la que le dio el superadmin).
+ * Compara tokens con equivalencia IMEI ↔ CODIGO|IMEI.
  */
 function assertActorMayAssignFleet(actor, deviceAccess, groupIds) {
   if (!actor || isSuperAdminUser(actor)) return;
@@ -140,12 +150,11 @@ function assertActorMayAssignFleet(actor, deviceAccess, groupIds) {
   }
   const allowed = resolveUserEffectiveImeis(actor);
   if (allowed == null) return;
-  const allowedSet = new Set(allowed.map(String));
   const imeis = Array.isArray(deviceAccess)
     ? deviceAccess.map(String).filter((x) => x && x !== 'all')
     : [];
   for (const imei of imeis) {
-    if (!allowedSet.has(imei)) {
+    if (!tokenCubiertoPorFlota(allowed, imei)) {
       throw new Error(
         `No puede asignar el equipo ${imei}: no está en su flota autorizada`
       );
@@ -160,13 +169,28 @@ function assertActorMayAssignFleet(actor, deviceAccess, groupIds) {
     const g = getGrupoEquipoById(gid);
     if (!g) throw new Error(`Grupo no encontrado: ${gid}`);
     for (const imei of g.imeis ?? []) {
-      if (!allowedSet.has(String(imei))) {
+      if (!tokenCubiertoPorFlota(allowed, String(imei))) {
         throw new Error(
           `No puede asignar el grupo «${g.nombre}»: contiene equipos fuera de su flota`
         );
       }
     }
   }
+}
+
+/** Alinea tokens asignados a la forma ya guardada en la flota del actor. */
+function canonicalizeAssignedAccess(actor, deviceAccess) {
+  if (!actor || isSuperAdminUser(actor)) return deviceAccess;
+  const allowed = resolveUserEffectiveImeis(actor);
+  if (allowed == null || !Array.isArray(deviceAccess)) return deviceAccess;
+  return [
+    ...new Set(
+      deviceAccess
+        .map(String)
+        .filter((x) => x && x !== 'all')
+        .map((t) => canonicalizarTokenFlota(allowed, t))
+    ),
+  ];
 }
 
 function validateUserShape(user, { requirePassword = false } = {}) {
@@ -231,6 +255,7 @@ function validateUserShape(user, { requirePassword = false } = {}) {
     puedeControlTemperatura: user.puedeControlTemperatura === true,
     puedeAnalisisTelemetria: user.puedeAnalisisTelemetria === true,
     puedeIncidentes: category === 'admin' && user.puedeIncidentes === true,
+    verListadoPorGrupos: user.verListadoPorGrupos === true,
     deviceAccessFrom: normalizeDeviceAccessFromField(user.deviceAccessFrom),
     deviceAccessHistory: Array.isArray(user.deviceAccessHistory)
       ? user.deviceAccessHistory.slice(-200)
@@ -238,6 +263,7 @@ function validateUserShape(user, { requirePassword = false } = {}) {
     displayName: buildDisplayName({ ...user, nombres, apellidos }),
     zonaHoraria: normalizeZonaHoraria(user.zonaHoraria ?? 'GMT-5'),
     temperaturaUnidad: normalizeTemperaturaUnidad(user.temperaturaUnidad),
+    idioma: normalizeIdioma(user.idioma),
     avatarUrl,
     cargo: optStr(user.cargo),
     nombres,
@@ -388,6 +414,10 @@ export function addUser(input, opts = {}) {
     // Flota solo vía Administración (update), no al crear con IMEI libres.
     nextInput.deviceAccess = [];
     nextInput.groupIds = [];
+    // Vista por grupos: hereda del admin creador (salvo override explícito false).
+    if (nextInput.verListadoPorGrupos === undefined) {
+      nextInput.verListadoPorGrupos = actor.verListadoPorGrupos === true;
+    }
     // No puede transferir permisos que el superadmin no le dio.
     if (nextInput.puedeControlTemperatura === true && actor.puedeControlTemperatura !== true) {
       throw new Error(
@@ -469,6 +499,9 @@ export function updateUser(id, patch, opts = {}) {
     );
     patch = {
       ...patch,
+      ...(Array.isArray(patch.deviceAccess)
+        ? { deviceAccess: canonicalizeAssignedAccess(actor, patch.deviceAccess) }
+        : {}),
       category: 'user',
       superUser: false,
       createdBy: prev.createdBy ?? actor.username,
@@ -576,6 +609,16 @@ export function updateOwnProfile(id, patch, actingUsername) {
   }
   if (patch.temperaturaUnidad !== undefined) {
     nextPatch.temperaturaUnidad = normalizeTemperaturaUnidad(patch.temperaturaUnidad);
+  }
+  if (patch.idioma !== undefined) {
+    nextPatch.idioma = normalizeIdioma(patch.idioma);
+  }
+  // Admin/superadmin pueden activar la vista por grupos en su propia cuenta.
+  if (
+    patch.verListadoPorGrupos !== undefined &&
+    (isAdminUser(prev) || isSuperAdminUser(prev))
+  ) {
+    nextPatch.verListadoPorGrupos = patch.verListadoPorGrupos === true;
   }
 
   const newPassword = patch.newPassword?.toString() ?? '';

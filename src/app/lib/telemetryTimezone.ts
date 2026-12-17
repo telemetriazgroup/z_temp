@@ -24,14 +24,56 @@ function hasExplicitTimeZone(value: string): boolean {
   return /(?:Z|[+-]\d{2}:\d{2})$/i.test(value.trim());
 }
 
-/** Resuelve zona de visualización a partir de `zona_horaria` del API. */
+function gmtOffsetToEtcIana(hours: number): string {
+  // Etc/GMT usa signo invertido respecto al offset civil.
+  if (hours === 0) return 'UTC';
+  return hours > 0 ? `Etc/GMT-${hours}` : `Etc/GMT+${Math.abs(hours)}`;
+}
+
+function parseGmtHours(raw: string): number | null {
+  const m = raw.match(/^(?:GMT|UTC)([+-])(\d{1,2})(?::?(\d{2}))?$/i);
+  if (!m) return null;
+  const hours = Number(m[2]);
+  if (!Number.isFinite(hours) || hours > 14) return null;
+  return m[1] === '-' ? -hours : hours;
+}
+
+function offsetStringFromHours(hours: number): string {
+  const sign = hours >= 0 ? '+' : '-';
+  const abs = Math.abs(hours);
+  return `${sign}${String(abs).padStart(2, '0')}:00`;
+}
+
+/** Resuelve zona de visualización a partir de `zona_horaria` del API o perfil. */
 export function resolveDisplayTimeZone(
   zonaHoraria?: string | null
 ): TelemetryTzInfo {
-  const z = (zonaHoraria ?? 'GMT-5').trim().toUpperCase().replace(/\s+/g, '');
+  const raw = (zonaHoraria ?? 'GMT-5').trim();
+  const z = raw.toUpperCase().replace(/\s+/g, '');
+
+  // IANA directo (America/Lima, Europe/Madrid, …)
+  if (raw.includes('/')) {
+    return {
+      iana: raw,
+      sourceOffset: TELEMETRY_SOURCE_TZ.sourceOffset,
+      label: raw,
+    };
+  }
+
+  const gmtHours = parseGmtHours(z);
+  if (gmtHours != null) {
+    const label =
+      gmtHours === 0
+        ? 'GMT+0'
+        : `GMT${gmtHours > 0 ? '+' : '-'}${Math.abs(gmtHours)}`;
+    return {
+      iana: gmtOffsetToEtcIana(gmtHours),
+      sourceOffset: offsetStringFromHours(gmtHours),
+      label,
+    };
+  }
+
   if (
-    z === 'GMT-4' ||
-    z === 'UTC-4' ||
     z === '-04:00' ||
     z.includes('CARACAS') ||
     z.includes('LA_PAZ') ||
@@ -43,17 +85,8 @@ export function resolveDisplayTimeZone(
       label: 'GMT-4',
     };
   }
-  if (z === 'GMT-5' || z === 'UTC-5' || z === '-05:00' || z.includes('LIMA')) {
+  if (z === '-05:00' || z.includes('LIMA') || z.includes('BOGOTA')) {
     return TELEMETRY_SOURCE_TZ;
-  }
-  // IANA directo si viene así
-  if (zonaHoraria?.includes('/')) {
-    const offset = z.includes('4') ? '-04:00' : '-05:00';
-    return {
-      iana: zonaHoraria.trim(),
-      sourceOffset: offset,
-      label: z.startsWith('GMT') ? z : zonaHoraria.trim(),
-    };
   }
   return TELEMETRY_SOURCE_TZ;
 }
@@ -146,13 +179,14 @@ export function rangoUltimasHorasInTz(
 export function formatDateTimeInTz(
   value: string | Date | null | undefined,
   displayIana: string,
-  options?: Intl.DateTimeFormatOptions
+  options?: Intl.DateTimeFormatOptions,
+  intlLocale = 'es-PE'
 ): string {
   const d = parseTelemetryDateClient(value);
   if (Number.isNaN(d.getTime())) {
     return value == null ? '—' : String(value);
   }
-  return d.toLocaleString('es-PE', {
+  return d.toLocaleString(intlLocale, {
     timeZone: displayIana,
     year: 'numeric',
     month: '2-digit',
@@ -166,12 +200,13 @@ export function formatDateTimeInTz(
 
 export function formatDateInTz(
   value: string | Date | null | undefined,
-  displayIana: string
+  displayIana: string,
+  intlLocale = 'es-PE'
 ): string {
   const d =
     value instanceof Date ? value : parseTelemetryDateClient(value);
   if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleDateString('es-PE', {
+  return d.toLocaleDateString(intlLocale, {
     timeZone: displayIana,
     day: '2-digit',
     month: '2-digit',

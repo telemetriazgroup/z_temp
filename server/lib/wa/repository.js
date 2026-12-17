@@ -264,7 +264,11 @@ export async function vincularNumeroDeUsuario({ username, nombre, telefono }) {
     }
     return null;
   }
-  if (n.length < 11) throw new Error('El número de WhatsApp debe incluir el prefijo 51 y 9 dígitos');
+  if (n.length < 10 || n.length > 15) {
+    throw new Error(
+      'El número de WhatsApp debe incluir código de país (ej. 51987654321 o 15551234567)'
+    );
+  }
   const ocupado = await obtenerContactoPorTelefono(n);
   if (ocupado && ocupado.username && ocupado.username.toLowerCase() !== user.toLowerCase()) {
     throw new Error('Ese número ya está registrado en otra cuenta');
@@ -350,7 +354,11 @@ export async function asegurarContactoAlerta({ nombre, telefono }) {
   const n = normalizarTelefono(telefono);
   const quien = String(nombre ?? '').trim();
   if (!quien) throw new Error('Cada número de WhatsApp necesita un nombre');
-  if (n.length < 11) throw new Error('El número de WhatsApp debe incluir el prefijo 51 y 9 dígitos');
+  if (n.length < 10 || n.length > 15) {
+    throw new Error(
+      'El número de WhatsApp debe incluir código de país (ej. 51987654321 o 15551234567)'
+    );
+  }
   let c = await obtenerContactoPorTelefono(n);
   if (!c) {
     c = await guardarContacto({ nombre: quien, telefono: n, activo: true });

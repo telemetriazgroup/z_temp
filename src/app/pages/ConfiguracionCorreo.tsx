@@ -154,12 +154,27 @@ import {
   Target,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { useT } from '../i18n';
+import { useLocale, useT } from '../i18n';
+import {
+  deltaCelsiusToDisplay,
+  deltaDisplayToCelsius,
+  formatTemperatura,
+  normalizeTemperaturaUnidad,
+  unidadSimbolo,
+  type TemperaturaUnidad,
+} from '../lib/temperatureUnit';
+import {
+  formatDateTimeInTz,
+  resolveDisplayTimeZone,
+} from '../lib/telemetryTimezone';
 
 const SIN_ASIGNAR = 'SIN ASIGNAR';
 
-function estadoCicloLabel(estado: CicloEvaluacionDispositivo['estado']): string {
-  const map: Record<CicloEvaluacionDispositivo['estado'], string> = {
+function estadoCicloLabel(
+  estado: CicloEvaluacionDispositivo['estado'],
+  locale: string
+): string {
+  const es: Record<CicloEvaluacionDispositivo['estado'], string> = {
     normal: 'Normal',
     fuera_rango_sin_envio: 'Fuera de rango (sin envío)',
     correo_enviado: 'Correo enviado',
@@ -172,7 +187,20 @@ function estadoCicloLabel(estado: CicloEvaluacionDispositivo['estado']): string 
     grupo_inactivo: 'Grupo inactivo',
     grupo_sin_correos: 'Grupo sin correos',
   };
-  return map[estado] ?? estado;
+  const en: Record<CicloEvaluacionDispositivo['estado'], string> = {
+    normal: 'Normal',
+    fuera_rango_sin_envio: 'Out of range (not sent)',
+    correo_enviado: 'Email sent',
+    equipo_apagado: 'Power off (not sent)',
+    correo_apagado_enviado: 'POWER-OFF email sent',
+    error_envio: 'Send error',
+    sin_telemetria: 'No telemetry',
+    sin_dato_rango: 'No in-range data',
+    equipo_off: 'Device off in group',
+    grupo_inactivo: 'Inactive group',
+    grupo_sin_correos: 'Group has no emails',
+  };
+  return (locale === 'en' ? en : es)[estado] ?? estado;
 }
 
 function estadoCicloBadgeClass(estado: CicloEvaluacionDispositivo['estado']): string {
@@ -194,10 +222,31 @@ function estadoCicloBadgeClass(estado: CicloEvaluacionDispositivo['estado']): st
   }
 }
 
-function formatIntervaloEvento(iv: AlertEventoIntervalo): string {
-  const desde = new Date(iv.since).toLocaleString('es-ES');
-  const hasta = iv.until ? new Date(iv.until).toLocaleString('es-ES') : 'En curso';
+function formatIntervaloEvento(
+  iv: AlertEventoIntervalo,
+  displayIana: string,
+  intlLocale: string,
+  inProgressLabel: string
+): string {
+  const desde = formatDateTimeInTz(iv.since, displayIana, undefined, intlLocale);
+  const hasta = iv.until
+    ? formatDateTimeInTz(iv.until, displayIana, undefined, intlLocale)
+    : inProgressLabel;
   return `${desde} → ${hasta} (${iv.durationHours} h)`;
+}
+
+function marginToDisplayString(marginC: string, unit: TemperaturaUnidad): string {
+  const n = Number(marginC);
+  if (!Number.isFinite(n)) return marginC;
+  const d = deltaCelsiusToDisplay(n, unit);
+  return d == null ? marginC : String(Number(d.toFixed(2)));
+}
+
+function marginFromDisplayString(display: string, unit: TemperaturaUnidad): string {
+  const n = Number(display);
+  if (!Number.isFinite(n)) return display;
+  const c = deltaDisplayToCelsius(n, unit);
+  return c == null ? display : String(Number(c.toFixed(4)));
 }
 
 function emptyGrupo(ownerUsername?: string): Omit<GrupoCorreo, 'createdAt' | 'updatedAt'> {
@@ -216,7 +265,20 @@ function emptyGrupo(ownerUsername?: string): Omit<GrupoCorreo, 'createdAt' | 'up
 
 export default function ConfiguracionCorreo() {
   const t = useT();
+  const { locale } = useLocale();
   const { user } = useAuth();
+  const intlLocale = locale === 'en' ? 'en-US' : 'es-PE';
+  const tempUnidad = normalizeTemperaturaUnidad(user?.temperaturaUnidad);
+  const tempUnitLabel = unidadSimbolo(tempUnidad);
+  const displayTz = useMemo(
+    () => resolveDisplayTimeZone(user?.zonaHoraria),
+    [user?.zonaHoraria]
+  );
+  const formatDt = useCallback(
+    (value: string | Date | null | undefined) =>
+      formatDateTimeInTz(value, displayTz.iana, undefined, intlLocale),
+    [displayTz.iana, intlLocale]
+  );
   const isSuper = userIsSuperAdmin(user);
   const canSeeRemitente = userCanSeeCorreoRemitente(user);
   const canSeeCiclos = userCanSeeCorreoCiclos(user);
@@ -502,12 +564,12 @@ export default function ConfiguracionCorreo() {
       const margenInf = Number(margenInferior);
       const margenSup = Number(margenSuperior);
       if (useRangoPersonalizado && (Number.isNaN(margenInf) || Number.isNaN(margenSup))) {
-        toast.error('Indique márgenes de temperatura válidos');
+        toast.error(t('correo.toastInvalidMargins'));
         setAlertSaving(false);
         return;
       }
       if (ignorarCobertura && (!coberturaDesde || !coberturaHasta || coberturaDesde === coberturaHasta)) {
-        toast.error('Indique una hora de inicio y una de fin distintas');
+        toast.error(t('correo.toastCoverageTimes'));
         setAlertSaving(false);
         return;
       }
@@ -544,10 +606,10 @@ export default function ConfiguracionCorreo() {
 
       const st = await fetchDeviceAlertState(actingUser);
       setAlertState(st.entries);
-      toast.success('Configuración de alerta guardada');
+      toast.success(t('correo.toastAlertSaved'));
       closeAlertEdit();
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Error al guardar configuración');
+      toast.error(e instanceof Error ? e.message : t('correo.toastAlertSaveError'));
       setAlertSaving(false);
     }
   };
@@ -593,7 +655,7 @@ export default function ConfiguracionCorreo() {
 
   const handleLimpiarHistorial = async () => {
     if (!limpiarOpts.envios && !limpiarOpts.ciclos && !limpiarOpts.incidentes && !limpiarOpts.episodios) {
-      toast.error('Seleccione al menos un tipo de historial a eliminar');
+      toast.error(t('correo.toastSelectHistory'));
       return;
     }
     setLimpiando(true);
@@ -601,7 +663,7 @@ export default function ConfiguracionCorreo() {
       const cleared = await clearCorreoHistorial(limpiarOpts);
       setLimpiarOpen(false);
       await refreshLogs();
-      toast.success(`Historial eliminado: ${cleared.join(', ')}`);
+      toast.success(t('correo.toastHistoryCleared', { items: cleared.join(', ') }));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Error al limpiar historial');
     } finally {
@@ -695,11 +757,17 @@ export default function ConfiguracionCorreo() {
       setSmtpPass('');
       await sendTestEmailViaServer({
         to: [to],
-        subject: 'ZTRACK — prueba de remitente',
-        text: 'El remitente SMTP quedó configurado. Los avisos de informes pueden salir desde esta cuenta.',
+        subject:
+          locale === 'en' ? 'ZTRACK — sender test' : 'ZTRACK — prueba de remitente',
+        text:
+          locale === 'en'
+            ? 'The SMTP sender is configured. Report notices can be sent from this account.'
+            : 'El remitente SMTP quedó configurado. Los avisos de informes pueden salir desde esta cuenta.',
       });
       setServerStatus(await fetchCorreoStatus());
-      toast.success(`Prueba enviada a ${to}`);
+      toast.success(
+        locale === 'en' ? `Test sent to ${to}` : `Prueba enviada a ${to}`
+      );
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'No se pudo enviar la prueba');
     } finally {
@@ -1002,9 +1070,11 @@ export default function ConfiguracionCorreo() {
       await syncDeviceNamesToServer(buildDeviceNamesForServer(user, dispositivos, localNames));
       await refreshGrupos();
       closeGrupoDialog();
-      toast.success(isEditingExisting ? 'Grupo actualizado en servidor' : 'Grupo creado en servidor');
+      toast.success(
+        isEditingExisting ? t('correo.toastGroupUpdated') : t('correo.toastGroupCreated')
+      );
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Error al guardar grupo');
+      toast.error(e instanceof Error ? e.message : t('correo.toastSaveError'));
     }
   };
 
@@ -1012,9 +1082,9 @@ export default function ConfiguracionCorreo() {
     try {
       await deleteServerGrupo(id, actingUser);
       await refreshGrupos();
-      toast.success('Grupo eliminado');
+      toast.success(t('correo.toastGroupDeleted'));
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Error al eliminar');
+      toast.error(e instanceof Error ? e.message : t('correo.toastSaveError'));
     }
   };
 
@@ -1157,6 +1227,9 @@ export default function ConfiguracionCorreo() {
         umbralHoras: 3,
         horasFueraRango: 3,
         esPrueba: true,
+        idioma: locale,
+        temperaturaUnidad: tempUnidad,
+        tzLabel: displayTz.label,
       });
       await sendTestEmailViaServer({
         to: grupo.emails,
@@ -1164,7 +1237,11 @@ export default function ConfiguracionCorreo() {
         text: content.text,
         html: content.html,
       });
-      toast.success(`Prueba enviada a ${grupo.emails.join(', ')}`);
+      toast.success(
+        locale === 'en'
+          ? `Test sent to ${grupo.emails.join(', ')}`
+          : `Prueba enviada a ${grupo.emails.join(', ')}`
+      );
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Error al enviar prueba');
     } finally {
@@ -1186,24 +1263,42 @@ export default function ConfiguracionCorreo() {
           </h1>
           <p className="text-muted-foreground mt-1">
             {isSuper
-              ? 'Superadmin: remitente, grupos ilimitados y ciclos de análisis.'
-              : `Admin: hasta ${ADMIN_MAX_CORREO_GRUPOS} grupos y ${ADMIN_MAX_CORREO_EMAILS_POR_GRUPO} correos por grupo; solo equipos disponibles.`}{' '}
-            El envío corre automáticamente cada {ALERT_POLL_INTERVAL_MS / 60000} minutos.
+              ? t('correo.subtitleSuper')
+              : t('correo.subtitleAdmin', {
+                  maxGroups: ADMIN_MAX_CORREO_GRUPOS,
+                  maxEmails: ADMIN_MAX_CORREO_EMAILS_POR_GRUPO,
+                })}{' '}
+            {t('correo.autoSend', { minutes: ALERT_POLL_INTERVAL_MS / 60000 })}
           </p>
           {serverStatus?.lastRun != null && (
             <p className="text-xs text-muted-foreground mt-1">
-              Último ciclo servidor:{' '}
-              {new Date(serverStatus.lastRun.checkedAt).toLocaleString('es-ES')} ·{' '}
-              {serverStatus.lastRun.emailsSent} enviados · {serverStatus.incidentesPendientes}{' '}
-              incidentes pendientes
-              {serverStatus.lastRun.criterio != null && serverStatus.lastRun.criterio !== '' && (
-                <> · {serverStatus.lastRun.criterio}</>
-              )}
+              {t('correo.lastServerCycle', {
+                when: formatDt(serverStatus.lastRun.checkedAt),
+                sent: serverStatus.lastRun.emailsSent,
+                pending: serverStatus.incidentesPendientes,
+              })}
+              {serverStatus.lastRun.criterio != null &&
+                serverStatus.lastRun.criterio !== '' && (
+                  <>
+                    {' '}
+                    ·{' '}
+                    {/SMTP no configurado/i.test(serverStatus.lastRun.criterio)
+                      ? t('correo.smtpNotConfigured')
+                      : serverStatus.lastRun.criterio}
+                  </>
+                )}
+              {serverStatus.smtpConfigured === false &&
+                !/SMTP/i.test(serverStatus.lastRun.criterio ?? '') && (
+                  <> · {t('correo.smtpNotConfigured')}</>
+                )}
               {serverStatus.lastRun.resumen != null && (
                 <>
                   {' '}
-                  · {serverStatus.lastRun.resumen.normal} normal(es) ·{' '}
-                  {serverStatus.lastRun.resumen.correoEnviado} con correo
+                  ·{' '}
+                  {t('correo.resumenNormal', {
+                    normal: serverStatus.lastRun.resumen.normal,
+                    withMail: serverStatus.lastRun.resumen.correoEnviado,
+                  })}
                 </>
               )}
             </p>
@@ -1212,7 +1307,7 @@ export default function ConfiguracionCorreo() {
         <div className="flex gap-2">
           <Button variant="outline" onClick={() => void loadDevices()} disabled={loading}>
             <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-            Equipos
+            {t('correo.devices')}
           </Button>
           <Button variant="secondary" onClick={() => void handleRunNow()} disabled={runningNow}>
             {runningNow ? (
@@ -1220,20 +1315,20 @@ export default function ConfiguracionCorreo() {
             ) : (
               <Play className="h-4 w-4 mr-2" />
             )}
-            Ejecutar ahora
+            {t('correo.runNow')}
           </Button>
         </div>
       </div>
 
       <Tabs defaultValue="grupos">
         <TabsList>
-          {canSeeRemitente && <TabsTrigger value="remitente">Remitente</TabsTrigger>}
-          {canSeeRemitente && <TabsTrigger value="drive">Drive</TabsTrigger>}
-          <TabsTrigger value="grupos">Grupos de correo</TabsTrigger>
-          <TabsTrigger value="reportes">Reportes programados</TabsTrigger>
-          <TabsTrigger value="log">Registro de envíos</TabsTrigger>
-          <TabsTrigger value="alertas">Alertas por equipo</TabsTrigger>
-          {canSeeCiclos && <TabsTrigger value="ciclos">Ciclos de análisis</TabsTrigger>}
+          {canSeeRemitente && <TabsTrigger value="remitente">{t('correo.tabSender')}</TabsTrigger>}
+          {canSeeRemitente && <TabsTrigger value="drive">{t('correo.tabDrive')}</TabsTrigger>}
+          <TabsTrigger value="grupos">{t('correo.tabGroups')}</TabsTrigger>
+          <TabsTrigger value="reportes">{t('correo.tabReports')}</TabsTrigger>
+          <TabsTrigger value="log">{t('correo.tabLog')}</TabsTrigger>
+          <TabsTrigger value="alertas">{t('correo.tabAlerts')}</TabsTrigger>
+          {canSeeCiclos && <TabsTrigger value="ciclos">{t('correo.tabCycles')}</TabsTrigger>}
         </TabsList>
 
         {canSeeRemitente && (
@@ -1514,19 +1609,25 @@ export default function ConfiguracionCorreo() {
           <div className="flex justify-between items-center gap-3">
             <p className="text-sm text-muted-foreground">
               {isSuper
-                ? 'Grupos ilimitados y destinatarios ilimitados. Asigne cualquier equipo.'
-                : `Máximo ${ADMIN_MAX_CORREO_GRUPOS} grupos y ${ADMIN_MAX_CORREO_EMAILS_POR_GRUPO} correos por grupo. Solo equipos disponibles en su cuenta.`}{' '}
-              Complete «Descripción / ID Reefer» en cada equipo para el asunto del correo.
+                ? t('correo.groupsHintSuper')
+                : t('correo.groupsHintAdmin', {
+                    maxGroups: ADMIN_MAX_CORREO_GRUPOS,
+                    maxEmails: ADMIN_MAX_CORREO_EMAILS_POR_GRUPO,
+                  })}{' '}
+              {t('correo.groupsHintReefer')}
               {!isSuper && (
                 <>
                   {' '}
-                  ({grupos.length}/{ADMIN_MAX_CORREO_GRUPOS} grupos)
+                  {t('correo.groupsCount', {
+                    used: grupos.length,
+                    max: ADMIN_MAX_CORREO_GRUPOS,
+                  })}
                 </>
               )}
             </p>
             <Button onClick={openNewGrupo}>
               <Plus className="h-4 w-4 mr-2" />
-              Nuevo grupo
+              {t('correo.newGroup')}
             </Button>
           </div>
 
@@ -1541,10 +1642,12 @@ export default function ConfiguracionCorreo() {
                       <CardTitle className="text-lg flex items-center gap-2">
                         <Users className="h-4 w-4" />
                         {g.nombre}
-                        {!g.enabled && <Badge variant="secondary">Inactivo</Badge>}
+                        {!g.enabled && (
+                          <Badge variant="secondary">{t('correo.inactive')}</Badge>
+                        )}
                       </CardTitle>
                       <CardDescription>
-                        Cliente: {g.cliente} · {g.emails.join(', ')}
+                        {t('correo.clientLabel')}: {g.cliente} · {g.emails.join(', ')}
                         {g.whatsappActivo && (g.whatsappNumeros?.length ?? 0) > 0
                           ? ` · WhatsApp: ${g.whatsappNumeros!.map((n) => n.nombre).join(', ')}`
                           : ''}
@@ -1553,7 +1656,7 @@ export default function ConfiguracionCorreo() {
                     <div className="flex gap-1 flex-wrap">
                       <Button variant="outline" size="sm" onClick={() => openEditGrupo(g)}>
                         <Pencil className="h-4 w-4 mr-1" />
-                        Editar
+                        {t('correo.edit')}
                       </Button>
                       <Button
                         variant="ghost"
@@ -1573,10 +1676,10 @@ export default function ConfiguracionCorreo() {
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>Equipo</TableHead>
-                        <TableHead>Descripción (Reefer ID)</TableHead>
-                        <TableHead>Umbrales</TableHead>
-                        <TableHead>Estado telemetría</TableHead>
+                        <TableHead>{t('correo.device')}</TableHead>
+                        <TableHead>{t('correo.descriptionReefer')}</TableHead>
+                        <TableHead>{t('correo.thresholds')}</TableHead>
+                        <TableHead>{t('correo.telemetryStatus')}</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -1654,7 +1757,7 @@ export default function ConfiguracionCorreo() {
             {grupos.length === 0 && (
               <Card>
                 <CardContent className="py-10 text-center text-muted-foreground">
-                  Cree un grupo para programar alertas por correo.
+                  {t('correo.emptyGroups')}
                 </CardContent>
               </Card>
             )}
@@ -1670,41 +1773,39 @@ export default function ConfiguracionCorreo() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <History className="h-5 w-5" />
-                Registro de envíos
+                {t('correo.logTitle')}
               </CardTitle>
               <CardDescription>
-                Un solo correo por umbral alcanzado (ej. a las 12 h solo aviso de 12 h, no 2…11).
-                Fechas en GMT-5. No se repite el mismo umbral hasta un nuevo episodio (vuelta EN
-                RANGO).
+                {t('correo.logDesc', { example: '12', tz: displayTz.label })}
               </CardDescription>
             </CardHeader>
             <CardContent>
               <div className="flex flex-wrap gap-2 mb-4">
                 <Button variant="outline" size="sm" onClick={() => void refreshLogs()}>
                   <RefreshCw className="h-4 w-4 mr-2" />
-                  Actualizar
+                  {t('common.update')}
                 </Button>
                 <Button variant="destructive" size="sm" onClick={() => setLimpiarOpen(true)}>
                   <Trash2 className="h-4 w-4 mr-2" />
-                  Limpiar historial
+                  {t('correo.clearHistory')}
                 </Button>
               </div>
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Fecha</TableHead>
-                    <TableHead>Grupo</TableHead>
-                    <TableHead>Equipo</TableHead>
-                    <TableHead>Umbral</TableHead>
-                    <TableHead>Destinatarios</TableHead>
-                    <TableHead>Estado</TableHead>
+                    <TableHead>{t('correo.colDate')}</TableHead>
+                    <TableHead>{t('correo.colGroup')}</TableHead>
+                    <TableHead>{t('correo.colDevice')}</TableHead>
+                    <TableHead>{t('correo.colThreshold')}</TableHead>
+                    <TableHead>{t('correo.colRecipients')}</TableHead>
+                    <TableHead>{t('correo.colStatus')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {envioLogsVisible.map((log) => (
                     <TableRow key={log.id}>
                       <TableCell className="text-xs whitespace-nowrap">
-                        {new Date(log.sentAt).toLocaleString('es-PE', { timeZone: 'America/Lima' })}
+                        {formatDt(log.sentAt)}
                       </TableCell>
                       <TableCell>{log.grupoNombre}</TableCell>
                       <TableCell className="text-xs">
@@ -1718,10 +1819,10 @@ export default function ConfiguracionCorreo() {
                       </TableCell>
                       <TableCell>
                         {log.success ? (
-                          <Badge className="bg-emerald-600">Enviado</Badge>
+                          <Badge className="bg-emerald-600">{t('correo.sent')}</Badge>
                         ) : (
                           <Badge variant="destructive" title={log.error}>
-                            Error
+                            {t('common.error')}
                           </Badge>
                         )}
                       </TableCell>
@@ -1730,7 +1831,7 @@ export default function ConfiguracionCorreo() {
                   {envioLogsVisible.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={6} className="text-center text-muted-foreground">
-                        Sin envíos registrados
+                        {t('correo.noShipmentsLogged')}
                       </TableCell>
                     </TableRow>
                   )}
@@ -1745,13 +1846,11 @@ export default function ConfiguracionCorreo() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <Settings2 className="h-5 w-5" />
-                Alertas por equipo
+                {t('correo.alertsTitle')}
               </CardTitle>
               <CardDescription>
-                {isSuper
-                  ? 'Configuración de alertas de todos los equipos en grupos de correo.'
-                  : 'Solo equipos de sus grupos / asignados a su cuenta.'}{' '}
-                Modo estándar: umbrales del grupo. Puede activar alertas a 30 min / 1 h.
+                {isSuper ? t('correo.alertsDescSuper') : t('correo.alertsDescAdmin')}{' '}
+                {t('correo.alertsDescMode')}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -1854,12 +1953,12 @@ export default function ConfiguracionCorreo() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Equipo</TableHead>
-                    <TableHead>Modo</TableHead>
-                    <TableHead>Rango EN RANGO</TableHead>
-                    <TableHead>Alertas tempranas</TableHead>
-                    <TableHead>Episodio activo</TableHead>
-                    <TableHead>Umbrales enviados</TableHead>
+                    <TableHead>{t('correo.colDevice')}</TableHead>
+                    <TableHead>{t('correo.colMode')}</TableHead>
+                    <TableHead>{t('correo.colInRangeBand')}</TableHead>
+                    <TableHead>{t('correo.colEarlyAlerts')}</TableHead>
+                    <TableHead>{t('correo.colActiveEpisode')}</TableHead>
+                    <TableHead>{t('correo.colSentThresholds')}</TableHead>
                     <TableHead className="w-[120px]" />
                   </TableRow>
                 </TableHeader>
@@ -1870,10 +1969,18 @@ export default function ConfiguracionCorreo() {
                       entry.nombrePlataforma ||
                       entry.codigo ||
                       entry.imei;
-                    const mode = entry.config?.mode === 'custom' ? 'personalizada' : 'estándar';
+                    const isCustom = entry.config?.mode === 'custom';
+                    const modeLabel = isCustom
+                      ? t('correo.modeCustom')
+                      : t('correo.modeStandard');
                     const live = liveDeviceForRowKey(entry.rowKey);
                     const setPoint = live?.ultimo_dato?.set_point ?? null;
-                    const rangoTexto = formatRangoTemperatura(setPoint, entry.config);
+                    const rangoTexto = formatRangoTemperatura(
+                      setPoint,
+                      entry.config,
+                      tempUnidad,
+                      { custom: t('correo.customized') }
+                    );
                     return (
                       <TableRow key={entry.rowKey}>
                         <TableCell className="text-xs">
@@ -1882,8 +1989,8 @@ export default function ConfiguracionCorreo() {
                           <div className="text-muted-foreground">{entry.grupoNombre}</div>
                         </TableCell>
                         <TableCell>
-                          <Badge variant={mode === 'personalizada' ? 'default' : 'secondary'}>
-                            {mode}
+                          <Badge variant={isCustom ? 'default' : 'secondary'}>
+                            {modeLabel}
                           </Badge>
                         </TableCell>
                         <TableCell className="text-xs max-w-[180px]" title={rangoTexto}>
@@ -1898,13 +2005,16 @@ export default function ConfiguracionCorreo() {
                               <Badge className="bg-blue-600">1 h</Badge>
                             )}
                             {!entry.config?.alerta30Minutos && !entry.config?.alerta1Hora && (
-                              <span className="text-muted-foreground">No</span>
+                              <span className="text-muted-foreground">{t('common.no')}</span>
                             )}
                             {entry.config?.ignorarFueraLineaHorario &&
                               entry.config.coberturaDesde &&
                               entry.config.coberturaHasta && (
                                 <Badge variant="outline">
-                                  Sin señal {entry.config.coberturaDesde}–{entry.config.coberturaHasta}
+                                  {t('correo.noSignalWindow', {
+                                    from: entry.config.coberturaDesde,
+                                    to: entry.config.coberturaHasta,
+                                  })}
                                 </Badge>
                               )}
                           </div>
@@ -1918,15 +2028,21 @@ export default function ConfiguracionCorreo() {
                                 }
                                 className="mb-1"
                               >
-                                {entry.episode.kind === 'apagado' ? 'Apagado' : 'Fuera de rango'}
+                                {entry.episode.kind === 'apagado'
+                                  ? t('correo.episodeOff')
+                                  : t('correo.episodeOutOfRange')}
                               </Badge>
-                              <div>{new Date(entry.episode.since).toLocaleString('es-ES')}</div>
+                              <div>{formatDt(entry.episode.since)}</div>
                               {entry.episode.referenceLocked && (
-                                <div className="text-muted-foreground">Referencia fija</div>
+                                <div className="text-muted-foreground">
+                                  {t('correo.fixedReference')}
+                                </div>
                               )}
                             </>
                           ) : (
-                            <span className="text-muted-foreground">Sin episodio activo</span>
+                            <span className="text-muted-foreground">
+                              {t('correo.noActiveEpisode')}
+                            </span>
                           )}
                         </TableCell>
                         <TableCell className="text-xs">
@@ -1936,7 +2052,7 @@ export default function ConfiguracionCorreo() {
                         </TableCell>
                         <TableCell>
                           <Button variant="outline" size="sm" onClick={() => openAlertEdit(entry)}>
-                            Configurar
+                            {t('correo.configure')}
                           </Button>
                         </TableCell>
                       </TableRow>
@@ -1945,7 +2061,7 @@ export default function ConfiguracionCorreo() {
                   {alertStateVisible.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={7} className="text-center text-muted-foreground">
-                        No hay equipos en grupos de correo visibles para su cuenta.
+                        {t('correo.noAlertDevices')}
                       </TableCell>
                     </TableRow>
                   )}
@@ -2119,8 +2235,8 @@ export default function ConfiguracionCorreo() {
                       <TableCell className="text-xs">{ev.grupoNombre}</TableCell>
                       <TableCell>
                         <Badge className={estadoCicloBadgeClass(ev.estado)}>
-                          {estadoCicloLabel(ev.estado)}
-                        </Badge>
+                          {estadoCicloLabel(ev.estado, locale)}
+                            </Badge>
                       </TableCell>
                       <TableCell className="text-xs max-w-[360px] whitespace-normal">
                         {ev.criterio}
@@ -2152,7 +2268,7 @@ export default function ConfiguracionCorreo() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Target className="h-5 w-5" />
-              Configuración de alerta
+              {t('correo.alertConfigTitle')}
             </DialogTitle>
             <DialogDescription>
               {alertEdit != null && (
@@ -2166,7 +2282,7 @@ export default function ConfiguracionCorreo() {
           {alertEdit != null && (
             <div className="space-y-4">
               <div className="space-y-2">
-                <Label>Modo de alerta</Label>
+                <Label>{t('correo.alertMode')}</Label>
                 <Select
                   value={alertMode}
                   onValueChange={(v) => setAlertMode(v as 'standard' | 'custom')}
@@ -2175,10 +2291,8 @@ export default function ConfiguracionCorreo() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="standard">
-                      Estándar (umbrales del grupo + referencia automática)
-                    </SelectItem>
-                    <SelectItem value="custom">Personalizada (override por equipo)</SelectItem>
+                    <SelectItem value="standard">{t('correo.alertModeStandard')}</SelectItem>
+                    <SelectItem value="custom">{t('correo.alertModeCustom')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -2190,14 +2304,14 @@ export default function ConfiguracionCorreo() {
                   id="alerta-30m"
                 />
                 <Label htmlFor="alerta-30m" className="cursor-pointer">
-                  Activar alerta a 30 minutos fuera de rango / apagado
+                  {t('correo.enableAlert30m')}
                 </Label>
               </div>
 
               <div className="flex items-center gap-2 rounded-md border px-3 py-2">
                 <Switch checked={alerta1Hora} onCheckedChange={setAlerta1Hora} id="alerta-1h" />
                 <Label htmlFor="alerta-1h" className="cursor-pointer">
-                  Activar alerta a 1 hora fuera de rango / apagado
+                  {t('correo.enableAlert1h')}
                 </Label>
               </div>
 
@@ -2209,20 +2323,17 @@ export default function ConfiguracionCorreo() {
                     id="cobertura-horaria"
                   />
                   <Label htmlFor="cobertura-horaria" className="cursor-pointer">
-                    Ignorar fuera de línea por horario de cobertura
+                    {t('correo.ignoreOfflineCoverage')}
                   </Label>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  En zonas donde la señal se corta por horas, por ejemplo de 20:00 a 06:00, el cliente
-                  no recibe esa alerta. El conteo empieza a la hora en que vuelve la cobertura y el
-                  correo sale 2 horas después. El administrador que recibe las fallas de API recibe,
-                  cada hora, la lista de estos equipos.
+                  {t('correo.ignoreOfflineCoverageHint')}
                 </p>
                 {ignorarCobertura && (
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
                       <Label htmlFor="cobertura-desde" className="text-xs">
-                        Sin señal desde
+                        {t('correo.noSignalFrom')}
                       </Label>
                       <Input
                         id="cobertura-desde"
@@ -2233,7 +2344,7 @@ export default function ConfiguracionCorreo() {
                     </div>
                     <div className="space-y-1">
                       <Label htmlFor="cobertura-hasta" className="text-xs">
-                        Vuelve la cobertura
+                        {t('correo.coverageReturns')}
                       </Label>
                       <Input
                         id="cobertura-hasta"
@@ -2243,15 +2354,18 @@ export default function ConfiguracionCorreo() {
                       />
                     </div>
                     <p className="text-xs text-muted-foreground sm:col-span-2">
-                      Con {coberturaDesde || '—'} a {coberturaHasta || '—'}, el primer correo al cliente
-                      saldría 2 horas después de {coberturaHasta || 'esa hora'}.
+                      {t('correo.coverageExample', {
+                        from: coberturaDesde || '—',
+                        to: coberturaHasta || '—',
+                        until: coberturaHasta || '—',
+                      })}
                     </p>
                   </div>
                 )}
               </div>
 
               <div className="space-y-3 rounded-md border px-3 py-3">
-                <div className="font-medium text-sm">Rango de temperatura EN RANGO</div>
+                <div className="font-medium text-sm">{t('correo.inRangeTempTitle')}</div>
                 {(() => {
                   const live = liveDeviceForRowKey(alertEdit.rowKey);
                   const setPoint = live?.ultimo_dato?.set_point ?? null;
@@ -2265,21 +2379,26 @@ export default function ConfiguracionCorreo() {
                     alerta30Minutos,
                   };
                   const rango = computeRangoLimites(setPoint, draftCfg);
-                  const defaultMargen = toleranciaSetpointDefault(setPoint ?? 0);
+                  const defaultMargenC = toleranciaSetpointDefault(setPoint ?? 0);
+                  const defaultMargenDisplay =
+                    deltaCelsiusToDisplay(defaultMargenC, tempUnidad) ?? defaultMargenC;
+                  const fmtBand = (celsius: number) =>
+                    formatTemperatura(celsius, tempUnidad);
                   return (
                     <>
                       <p className="text-xs text-muted-foreground">
-                        Setpoint actual:{' '}
+                        {t('correo.currentSetpoint')}:{' '}
                         {setPoint != null && !Number.isNaN(setPoint)
-                          ? `${setPoint.toFixed(1)} °C`
-                          : '— (sin telemetría)'}
+                          ? formatTemperatura(setPoint, tempUnidad)
+                          : t('correo.noTelemetry')}
                         {rango != null && (
                           <>
                             {' '}
-                            · Banda efectiva: {rango.min.toFixed(1)} … {rango.max.toFixed(1)} °C
+                            · {t('correo.effectiveBand')}: {fmtBand(rango.min)} …{' '}
+                            {fmtBand(rango.max)}
                             {rango.personalizado
-                              ? ' (personalizada)'
-                              : ` (±${defaultMargen} °C del setpoint)`}
+                              ? ` (${t('correo.customized')})`
+                              : ` (±${defaultMargenDisplay.toFixed(1)} ${tempUnitLabel} ${t('correo.ofSetpoint')})`}
                           </>
                         )}
                       </p>
@@ -2297,41 +2416,62 @@ export default function ConfiguracionCorreo() {
                           id="rango-personalizado"
                         />
                         <Label htmlFor="rango-personalizado" className="cursor-pointer text-sm">
-                          Personalizar márgenes (°C respecto al setpoint)
+                          {t('correo.customizeMargins', { unit: tempUnitLabel })}
                         </Label>
                       </div>
                       {useRangoPersonalizado ? (
-                        <div className="grid gap-3 sm:grid-cols-2">
-                          <div className="space-y-1">
-                            <Label htmlFor="margen-inf" className="text-xs">
-                              Margen inferior (°C bajo SP)
-                            </Label>
-                            <Input
-                              id="margen-inf"
-                              type="number"
-                              min={0}
-                              step={0.1}
-                              value={margenInferior}
-                              onChange={(e) => setMargenInferior(e.target.value)}
-                            />
+                        <div className="space-y-2">
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <div className="space-y-1">
+                              <Label htmlFor="margen-inf" className="text-xs">
+                                {t('correo.marginLower', { unit: tempUnitLabel })}
+                              </Label>
+                              <Input
+                                id="margen-inf"
+                                type="number"
+                                min={0}
+                                step={0.1}
+                                value={marginToDisplayString(margenInferior, tempUnidad)}
+                                onChange={(e) =>
+                                  setMargenInferior(
+                                    marginFromDisplayString(e.target.value, tempUnidad)
+                                  )
+                                }
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label htmlFor="margen-sup" className="text-xs">
+                                {t('correo.marginUpper', { unit: tempUnitLabel })}
+                              </Label>
+                              <Input
+                                id="margen-sup"
+                                type="number"
+                                min={0}
+                                step={0.1}
+                                value={marginToDisplayString(margenSuperior, tempUnidad)}
+                                onChange={(e) =>
+                                  setMargenSuperior(
+                                    marginFromDisplayString(e.target.value, tempUnidad)
+                                  )
+                                }
+                              />
+                            </div>
                           </div>
-                          <div className="space-y-1">
-                            <Label htmlFor="margen-sup" className="text-xs">
-                              Margen superior (°C sobre SP)
-                            </Label>
-                            <Input
-                              id="margen-sup"
-                              type="number"
-                              min={0}
-                              step={0.1}
-                              value={margenSuperior}
-                              onChange={(e) => setMargenSuperior(e.target.value)}
-                            />
-                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            {t('correo.marginsStoredInC', {
+                              marginC: Number(margenInferior).toFixed(1),
+                            })}
+                          </p>
                         </div>
                       ) : (
                         <p className="text-xs text-muted-foreground">
-                          Por defecto: ±{defaultMargen.toFixed(1)} °C del setpoint.
+                          {t('correo.defaultMargin', {
+                            margin: defaultMargenDisplay.toFixed(1),
+                            unit: tempUnitLabel,
+                          })}{' '}
+                          {t('correo.marginsStoredInC', {
+                            marginC: defaultMargenC.toFixed(1),
+                          })}
                         </p>
                       )}
                     </>
@@ -2342,7 +2482,7 @@ export default function ConfiguracionCorreo() {
               {alertMode === 'custom' && (
                 <>
                   <div className="space-y-2">
-                    <Label className="text-xs">Umbrales personalizados (horas)</Label>
+                    <Label className="text-xs">{t('correo.customThresholds')}</Label>
                     <div className="flex flex-wrap gap-2">
                       {UMBRALES_HORAS_DISPONIBLES.map((h) => (
                         <label
@@ -2365,12 +2505,14 @@ export default function ConfiguracionCorreo() {
                       onCheckedChange={setAlertUseManualRef}
                       id="use-manual-ref"
                     />
-                    <Label htmlFor="use-manual-ref">Usar referencia manual fija</Label>
+                    <Label htmlFor="use-manual-ref">{t('correo.useManualRef')}</Label>
                   </div>
 
                   {alertUseManualRef && (
                     <div className="space-y-2">
-                      <Label htmlFor="manual-ref">Inicio fuera de rango (GMT-5, local)</Label>
+                      <Label htmlFor="manual-ref">
+                        {t('correo.outOfRangeStart', { tz: displayTz.label })}
+                      </Label>
                       <Input
                         id="manual-ref"
                         type="datetime-local"
@@ -2383,47 +2525,56 @@ export default function ConfiguracionCorreo() {
               )}
 
               <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm space-y-1">
-                <div className="font-medium">Estado actual del episodio</div>
+                <div className="font-medium">{t('correo.episodeStatus')}</div>
                 {alertEdit.episode?.since ? (
                   <>
                     <div>
-                      Tipo:{' '}
-                      {alertEdit.episode.kind === 'apagado' ? 'Apagado' : 'Fuera de rango'} ·
-                      Referencia: {new Date(alertEdit.episode.since).toLocaleString('es-ES')}
-                      {alertEdit.episode.referenceLocked ? ' (fija)' : ''}
+                      {t('correo.typeLabel')}:{' '}
+                      {alertEdit.episode.kind === 'apagado'
+                        ? t('correo.episodeOff')
+                        : t('correo.episodeOutOfRange')}{' '}
+                      · {t('correo.referenceLabel')}: {formatDt(alertEdit.episode.since)}
+                      {alertEdit.episode.referenceLocked
+                        ? ` ${t('correo.fixedSuffix')}`
+                        : ''}
                     </div>
                     <div>
-                      Umbrales ya enviados:{' '}
+                      {t('correo.thresholdsAlreadySent')}:{' '}
                       {alertEdit.episode.sentUmbrales?.length
                         ? alertEdit.episode.sentUmbrales.map(formatUmbralAlerta).join(', ')
-                        : 'ninguno'}
+                        : t('correo.none')}
                     </div>
                   </>
                 ) : (
-                  <div className="text-muted-foreground">Sin episodio activo.</div>
+                  <div className="text-muted-foreground">{t('correo.noActiveEpisodeDot')}</div>
                 )}
               </div>
 
               <div className="space-y-3 rounded-md border p-3">
-                <div className="font-medium text-sm">Rangos de evento (historial 12 h)</div>
+                <div className="font-medium text-sm">{t('correo.eventRangesTitle')}</div>
                 {alertEventosLoading ? (
                   <div className="flex items-center gap-2 text-sm text-muted-foreground">
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Analizando telemetría…
+                    {t('correo.analyzingTelemetry')}
                   </div>
                 ) : alertEventos != null ? (
                   <div className="grid gap-4 md:grid-cols-2">
                     <div>
                       <div className="text-xs font-medium mb-2 text-red-700">
-                        Fuera de rango (return_air)
+                        {t('correo.outOfRangeReturn')}
                       </div>
                       {alertEventos.intervalosFueraRango.length === 0 ? (
-                        <p className="text-xs text-muted-foreground">Sin intervalos en 12 h.</p>
+                        <p className="text-xs text-muted-foreground">{t('correo.noIntervals12h')}</p>
                       ) : (
                         <ul className="text-xs space-y-1 max-h-[140px] overflow-y-auto">
                           {alertEventos.intervalosFueraRango.map((iv, i) => (
                             <li key={`fdr-${i}`} className="border-l-2 border-red-300 pl-2">
-                              {formatIntervaloEvento(iv)}
+                              {formatIntervaloEvento(
+                                iv,
+                                displayTz.iana,
+                                intlLocale,
+                                t('correo.inProgress')
+                              )}
                             </li>
                           ))}
                         </ul>
@@ -2431,15 +2582,20 @@ export default function ConfiguracionCorreo() {
                     </div>
                     <div>
                       <div className="text-xs font-medium mb-2 text-slate-700">
-                        Apagado (power_state 0)
+                        {t('correo.powerOffIntervals')}
                       </div>
                       {alertEventos.intervalosApagado.length === 0 ? (
-                        <p className="text-xs text-muted-foreground">Sin intervalos en 12 h.</p>
+                        <p className="text-xs text-muted-foreground">{t('correo.noIntervals12h')}</p>
                       ) : (
                         <ul className="text-xs space-y-1 max-h-[140px] overflow-y-auto">
                           {alertEventos.intervalosApagado.map((iv, i) => (
                             <li key={`off-${i}`} className="border-l-2 border-slate-400 pl-2">
-                              {formatIntervaloEvento(iv)}
+                              {formatIntervaloEvento(
+                                iv,
+                                displayTz.iana,
+                                intlLocale,
+                                t('correo.inProgress')
+                              )}
                             </li>
                           ))}
                         </ul>
@@ -2447,36 +2603,38 @@ export default function ConfiguracionCorreo() {
                     </div>
                   </div>
                 ) : (
-                  <p className="text-xs text-muted-foreground">No se pudieron cargar los eventos.</p>
+                  <p className="text-xs text-muted-foreground">{t('correo.eventsLoadError')}</p>
                 )}
                 {alertEventos != null && (
                   <p className="text-xs text-muted-foreground">
-                    {alertEventos.historialPuntos} puntos · consultado{' '}
-                    {new Date(alertEventos.consultadoAt).toLocaleString('es-ES')}
+                    {t('correo.pointsConsulted', {
+                      points: alertEventos.historialPuntos,
+                      when: formatDt(alertEventos.consultadoAt),
+                    })}
                   </p>
                 )}
               </div>
 
               <div className="space-y-2 rounded-md border p-3">
-                <div className="font-medium text-sm">Trazabilidad por ciclo</div>
+                <div className="font-medium text-sm">{t('correo.cycleTrace')}</div>
                 <div className="max-h-[220px] overflow-y-auto border rounded-md">
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>Ciclo</TableHead>
-                        <TableHead>Estado</TableHead>
-                        <TableHead>Criterio</TableHead>
+                        <TableHead>{t('correo.colCycle')}</TableHead>
+                        <TableHead>{t('correo.colStatus')}</TableHead>
+                        <TableHead>{t('correo.colCriteria')}</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {alertTraceEvaluaciones.map((ev) => (
                         <TableRow key={`${ev.cicloId}-${ev.estado}-${ev.cicloAt}`}>
                           <TableCell className="text-xs whitespace-nowrap">
-                            {new Date(ev.cicloAt).toLocaleString('es-ES')}
+                            {formatDt(ev.cicloAt)}
                           </TableCell>
                           <TableCell>
                             <Badge className={estadoCicloBadgeClass(ev.estado)}>
-                              {estadoCicloLabel(ev.estado)}
+                              {estadoCicloLabel(ev.estado, locale)}
                             </Badge>
                           </TableCell>
                           <TableCell className="text-xs whitespace-normal max-w-[360px]">
@@ -2487,7 +2645,7 @@ export default function ConfiguracionCorreo() {
                       {alertTraceEvaluaciones.length === 0 && (
                         <TableRow>
                           <TableCell colSpan={3} className="text-center text-muted-foreground text-xs">
-                            Sin evaluaciones registradas.
+                            {t('correo.noEvaluations')}
                           </TableCell>
                         </TableRow>
                       )}
@@ -2509,17 +2667,17 @@ export default function ConfiguracionCorreo() {
                   ) : (
                     <RefreshCw className="h-4 w-4 mr-1" />
                   )}
-                  Re-analizar referencia (12 h)
+                  {locale === 'en' ? 'Re-analyze reference (12 h)' : 'Re-analizar referencia (12 h)'}
                 </Button>
               </div>
             </div>
           )}
           <DialogFooter>
             <Button variant="outline" onClick={closeAlertEdit}>
-              Cancelar
+              {t('common.cancel')}
             </Button>
             <Button disabled={alertSaving} onClick={() => void handleSaveAlertConfig()}>
-              {alertSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Guardar'}
+              {alertSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : t('common.save')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2536,20 +2694,22 @@ export default function ConfiguracionCorreo() {
           <DialogHeader>
             <DialogTitle>
               {isEditingExisting
-                ? `Editar grupo: ${editing?.nombre || 'sin nombre'}`
-                : 'Nuevo grupo de correo'}
+                ? t('correo.editGroup', {
+                    name: editing?.nombre || '—',
+                  })
+                : t('correo.newGroupTitle')}
             </DialogTitle>
             <DialogDescription>
               {isEditingExisting
-                ? 'Modifique destinatarios, equipos, descripciones y umbrales. Guarde para aplicar los cambios.'
-                : 'Defina destinatarios y agregue dispositivos buscando por IMEI o nombre.'}
+                ? t('correo.editGroupDesc')
+                : t('correo.newGroupDesc')}
             </DialogDescription>
           </DialogHeader>
           {editing != null && (
             <div className="grid gap-4 py-2">
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label>Nombre del grupo</Label>
+                  <Label>{t('correo.groupName')}</Label>
                   <Input
                     value={editing.nombre}
                     onChange={(e) => setEditing({ ...editing, nombre: e.target.value })}
@@ -2557,21 +2717,21 @@ export default function ConfiguracionCorreo() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label>Cliente (saludo en correo)</Label>
+                  <Label>{t('correo.clientGreeting')}</Label>
                   <Input
                     value={editing.cliente}
                     onChange={(e) => setEditing({ ...editing, cliente: e.target.value })}
-                    placeholder="Nombre del cliente"
+                    placeholder={t('correo.clientPlaceholder')}
                   />
                 </div>
               </div>
               <div className="space-y-2">
                 <Label>
-                  Correos destinatarios
+                  {t('correo.recipientEmails')}
                   {maxEmails != null && (
                     <span className="text-muted-foreground font-normal">
                       {' '}
-                      (máx. {maxEmails})
+                      {t('correo.maxEmails', { max: maxEmails })}
                     </span>
                   )}
                 </Label>
@@ -2585,17 +2745,14 @@ export default function ConfiguracionCorreo() {
                         agregarCorreos();
                       }
                     }}
-                    placeholder="correo@empresa.com o varios separados por coma"
+                    placeholder={t('correo.emailPlaceholder')}
                   />
                   <Button type="button" variant="secondary" onClick={agregarCorreos}>
                     <Plus className="h-4 w-4 mr-1" />
-                    Agregar
+                    {t('correo.add')}
                   </Button>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  Pegue varios correos separados por coma, o agréguelos de uno en uno. Luego puede
-                  editarlos o quitarlos.
-                </p>
+                <p className="text-xs text-muted-foreground">{t('correo.emailHint')}</p>
                 <label className="flex items-start gap-2 text-sm">
                   <input
                     type="checkbox"
@@ -2603,10 +2760,7 @@ export default function ConfiguracionCorreo() {
                     checked={editing.whatsappActivo === true}
                     onChange={(e) => setEditing({ ...editing, whatsappActivo: e.target.checked })}
                   />
-                  <span>
-                    Activar alertas por WhatsApp para los equipos de este grupo. El usuario tiene que
-                    haber completado la prueba de vinculación, o un admin debe haber aprobado su número.
-                  </span>
+                  <span>{t('correo.whatsappGroupEnable')}</span>
                 </label>
                 {isSuper && editing.whatsappActivo === true && (
                   <div className="space-y-2 rounded-md border p-3">
@@ -2789,14 +2943,12 @@ export default function ConfiguracionCorreo() {
                   checked={editing.enabled}
                   onCheckedChange={(v) => setEditing({ ...editing, enabled: v })}
                 />
-                <Label>Grupo activo</Label>
+                <Label>{t('correo.groupActive')}</Label>
               </div>
 
               <div className="border-t pt-4 space-y-3">
-                <Label>Agregar equipos al grupo</Label>
-                <p className="text-xs text-muted-foreground">
-                  Escriba IMEI, código (TUNEL) o nombre para filtrar y seleccione el dispositivo.
-                </p>
+                <Label>{t('correo.addDevices')}</Label>
+                <p className="text-xs text-muted-foreground">{t('correo.addDevicesHint')}</p>
                 {loading ? (
                   <p className="text-sm text-muted-foreground flex items-center gap-2">
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -2816,13 +2968,13 @@ export default function ConfiguracionCorreo() {
                   <DeviceSearchPicker
                     options={deviceSearchOptions}
                     onSelect={addDeviceToGrupo}
-                    placeholder="Escriba IMEI, nombre o código (TUNEL)…"
+                    placeholder={t('correo.searchDevicePlaceholder')}
                   />
                 )}
 
                 {editing.devices.length === 0 && (
                   <p className="text-sm text-muted-foreground border rounded-md p-4 text-center">
-                    Aún no hay equipos en este grupo. Use el buscador para agregar dispositivos.
+                    {t('correo.noDevicesInGroup')}
                   </p>
                 )}
 
@@ -2942,10 +3094,10 @@ export default function ConfiguracionCorreo() {
           )}
           <DialogFooter>
             <Button variant="outline" onClick={closeGrupoDialog}>
-              Cancelar
+              {t('common.cancel')}
             </Button>
             <Button onClick={handleSaveGrupo}>
-              {isEditingExisting ? 'Guardar cambios' : 'Crear grupo'}
+              {isEditingExisting ? t('correo.saveChanges') : t('correo.createGroup')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2954,10 +3106,8 @@ export default function ConfiguracionCorreo() {
       <AlertDialog open={limpiarOpen} onOpenChange={setLimpiarOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>¿Eliminar historial de correo?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Esta acción no se puede deshacer. Seleccione qué registros borrar del servidor.
-            </AlertDialogDescription>
+            <AlertDialogTitle>{t('correo.clearHistoryTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('correo.clearHistoryDesc')}</AlertDialogDescription>
           </AlertDialogHeader>
           <div className="grid gap-3 py-2">
             <label className="flex items-center gap-2 text-sm">
@@ -2965,14 +3115,14 @@ export default function ConfiguracionCorreo() {
                 checked={limpiarOpts.envios}
                 onCheckedChange={(v) => setLimpiarOpts((o) => ({ ...o, envios: v === true }))}
               />
-              Registro de envíos
+              {t('correo.clearEnvios')}
             </label>
             <label className="flex items-center gap-2 text-sm">
               <Checkbox
                 checked={limpiarOpts.ciclos}
                 onCheckedChange={(v) => setLimpiarOpts((o) => ({ ...o, ciclos: v === true }))}
               />
-              Ciclos de análisis
+              {t('correo.clearCiclos')}
             </label>
             <label className="flex items-center gap-2 text-sm">
               <Checkbox
@@ -2981,7 +3131,7 @@ export default function ConfiguracionCorreo() {
                   setLimpiarOpts((o) => ({ ...o, incidentes: v === true }))
                 }
               />
-              Incidentes de correo (archivar, no eliminar)
+              {t('correo.clearIncidentes')}
             </label>
             <label className="flex items-center gap-2 text-sm">
               <Checkbox
@@ -2990,11 +3140,11 @@ export default function ConfiguracionCorreo() {
                   setLimpiarOpts((o) => ({ ...o, episodios: v === true }))
                 }
               />
-              Referencias de episodios fuera de rango (state)
+              {t('correo.clearEpisodios')}
             </label>
           </div>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={limpiando}>Cancelar</AlertDialogCancel>
+            <AlertDialogCancel disabled={limpiando}>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               disabled={limpiando}
               onClick={(e) => {
@@ -3003,7 +3153,7 @@ export default function ConfiguracionCorreo() {
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {limpiando ? 'Eliminando…' : 'Eliminar seleccionado'}
+              {limpiando ? t('correo.deleting') : t('correo.deleteSelected')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

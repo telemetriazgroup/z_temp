@@ -1,9 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { FileDown, Loader2, Search } from 'lucide-react';
 import { useAuth } from '../AuthContext';
+import { useLocale, useT } from '../i18n';
 import { displayNameForDevice, userMayAccessDispositivo } from '../modules/usuario';
 import { imeisDuplicados } from '../modules/administracion/asignacionEquipo';
 import { readDeviceLocalNames, refreshDeviceNamesFromServer } from '../lib/deviceLocalNames';
+import {
+  deltaCelsiusToDisplay,
+  deltaDisplayToCelsius,
+  formatTemperatura,
+  normalizeTemperaturaUnidad,
+  unidadSimbolo,
+} from '../lib/temperatureUnit';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Input } from '../components/ui/input';
@@ -25,6 +33,7 @@ import {
 } from '../modules/informe/informeApi';
 
 const SIN_ASIGNAR = 'SIN ASIGNAR';
+const DEFAULT_TOLERANCIA_C = 9;
 
 function rowKeyOf(equipo: EquipoInforme): string {
   return equipo.codigo ? `${equipo.codigo}-${equipo.imei}` : equipo.imei;
@@ -49,8 +58,19 @@ function daysAgo(n: number): string {
   }).format(d);
 }
 
+function defaultToleranceDisplay(unit: 'C' | 'F'): string {
+  const v = deltaCelsiusToDisplay(DEFAULT_TOLERANCIA_C, unit);
+  if (v == null) return String(DEFAULT_TOLERANCIA_C);
+  return unit === 'F' ? String(Math.round(v * 10) / 10) : String(v);
+}
+
 export default function GeneradorInformes() {
+  const t = useT();
+  const { locale } = useLocale();
   const { user } = useAuth();
+  const tempUnidad = normalizeTemperaturaUnidad(user?.temperaturaUnidad);
+  const unassignedLabel = t('informes.unassigned');
+
   const [equipos, setEquipos] = useState<EquipoInforme[]>([]);
   const [flotaCargada, setFlotaCargada] = useState(false);
   const [nombresListos, setNombresListos] = useState(0);
@@ -59,32 +79,49 @@ export default function GeneradorInformes() {
   const [nombreLibre, setNombreLibre] = useState('');
   const [desde, setDesde] = useState(daysAgo(7));
   const [hasta, setHasta] = useState(todayIso());
-  const [idioma, setIdioma] = useState('es');
+  const [idioma, setIdioma] = useState(locale === 'en' ? 'en' : 'es');
   const [reconstruir, setReconstruir] = useState(true);
-  const [tolerancia, setTolerancia] = useState('9');
+  const [tolerancia, setTolerancia] = useState(() =>
+    defaultToleranceDisplay(tempUnidad)
+  );
   const [job, setJob] = useState<InformeJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    setIdioma((prev) => {
+      if (prev === 'ambos') return prev;
+      return locale === 'en' ? 'en' : 'es';
+    });
+  }, [locale]);
+
+  useEffect(() => {
+    setTolerancia(defaultToleranceDisplay(tempUnidad));
+  }, [tempUnidad]);
+
+  useEffect(() => {
     void fetchEquiposInforme()
       .then(setEquipos)
-      .catch((e) => setError(e instanceof Error ? e.message : 'No se pudo cargar la flota'))
+      .catch((e) =>
+        setError(e instanceof Error ? e.message : t('informes.loadFleetError'))
+      )
       .finally(() => setFlotaCargada(true));
     void refreshDeviceNamesFromServer()
       .catch(() => {})
       .finally(() => setNombresListos((n) => n + 1));
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     if (!job || job.status === 'done' || job.status === 'error') return;
-    const t = window.setInterval(() => {
+    const timer = window.setInterval(() => {
       void fetchInformeJob(job.id)
         .then(setJob)
-        .catch((e) => setError(e instanceof Error ? e.message : 'No se pudo consultar el informe'));
+        .catch((e) =>
+          setError(e instanceof Error ? e.message : t('informes.pollError'))
+        );
     }, 2000);
-    return () => window.clearInterval(t);
-  }, [job?.id, job?.status]);
+    return () => window.clearInterval(timer);
+  }, [job?.id, job?.status, t]);
 
   const localNames = useMemo(() => readDeviceLocalNames(), [nombresListos, user]);
   const flota = useMemo(() => {
@@ -93,10 +130,19 @@ export default function GeneradorInformes() {
   }, [equipos, user]);
 
   const nombreAsignado = (equipo: EquipoInforme): string | null => {
-    const shown = displayNameForDevice(user, equipo.imei, rowKeyOf(equipo), localNames, SIN_ASIGNAR);
+    const shown = displayNameForDevice(
+      user,
+      equipo.imei,
+      rowKeyOf(equipo),
+      localNames,
+      SIN_ASIGNAR
+    );
     if (shown !== SIN_ASIGNAR) return shown;
     return equipo.nombre;
   };
+
+  const displayAssigned = (nombre: string | null | undefined): string =>
+    !nombre || nombre === SIN_ASIGNAR ? unassignedLabel : nombre;
 
   const equipo = flota.find((e) => `${e.codigo}|${e.imei}` === equipoKey) ?? null;
   const nombreLigado = equipo ? nombreAsignado(equipo) : null;
@@ -119,11 +165,16 @@ export default function GeneradorInformes() {
 
   const generar = async () => {
     if (!equipo) {
-      setError('Busque y elija un equipo');
+      setError(t('informes.pickEquipmentError'));
       return;
     }
     if (!nombreInforme) {
-      setError('Este equipo no tiene nombre en telemetría. Indique el nombre del informe.');
+      setError(t('informes.nameRequiredError'));
+      return;
+    }
+    const toleranciaC = deltaDisplayToCelsius(tolerancia, tempUnidad);
+    if (toleranciaC == null || toleranciaC < 0) {
+      setError(t('informes.generateError'));
       return;
     }
     setBusy(true);
@@ -137,12 +188,12 @@ export default function GeneradorInformes() {
         desde,
         hasta,
         idioma,
-        tolerancia: Number(tolerancia),
+        tolerancia: toleranciaC,
         reconstruir,
       });
       setJob(await fetchInformeJob(id));
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'No se pudo generar');
+      setError(e instanceof Error ? e.message : t('informes.generateError'));
     } finally {
       setBusy(false);
     }
@@ -158,39 +209,33 @@ export default function GeneradorInformes() {
   return (
     <div className="mx-auto max-w-3xl space-y-4 p-4">
       <div>
-        <h1 className="text-2xl font-semibold">Generador de informes</h1>
-        <p className="text-sm text-muted-foreground">
-          Informe de cadena de frío por día, armado con el historial oficial del equipo.
-          Solo se pueden elegir los equipos asignados a esta cuenta. Suministro, retorno,
-          evaporador, set point y estado de energía salen de la telemetría.
-        </p>
+        <h1 className="text-2xl font-semibold">{t('informes.title')}</h1>
+        <p className="text-sm text-muted-foreground">{t('informes.subtitle')}</p>
       </div>
 
       <Card>
         <CardHeader>
-          <CardTitle>Equipo y período</CardTitle>
-          <CardDescription>
-            La banda de cumplimiento es set point ± tolerancia, medida en el aire de retorno.
-            El defrost (evaporador) y el arranque quedan fuera de ese porcentaje. Cada día
-            cierra en 24 horas.
-          </CardDescription>
+          <CardTitle>{t('informes.equipmentPeriod')}</CardTitle>
+          <CardDescription>{t('informes.bandHint')}</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3 sm:grid-cols-2">
           <div className="grid gap-1 sm:col-span-2">
-            <Label>Equipo</Label>
+            <Label>{t('informes.equipment')}</Label>
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
-                placeholder="Buscar por nombre, IMEI o código"
+                placeholder={t('informes.searchPlaceholder')}
                 className="pl-9"
                 autoComplete="off"
               />
             </div>
             {equipo && (
               <p className="text-sm">
-                <span className="font-medium">{nombreLigado ?? SIN_ASIGNAR}</span>
+                <span className="font-medium">
+                  {displayAssigned(nombreLigado)}
+                </span>
                 <span className="text-muted-foreground">
                   {' '}
                   · {equipo.codigo} · {equipo.imei}
@@ -203,24 +248,26 @@ export default function GeneradorInformes() {
                     setNombreLibre('');
                   }}
                 >
-                  Quitar
+                  {t('informes.remove')}
                 </button>
               </p>
             )}
             {equipos.length > 0 && flota.length === 0 && (
               <p className="text-sm text-muted-foreground">
-                Ningún equipo de esta cuenta está en la flota actual.
+                {t('informes.noFleetForAccount')}
               </p>
             )}
             {flotaCargada && equipos.length === 0 && (
               <p className="text-sm text-muted-foreground">
-                Esta cuenta no tiene equipos asignados para generar informes.
+                {t('informes.noAssignedDevices')}
               </p>
             )}
             {busqueda.trim().length > 0 && (
               <ul className="max-h-52 overflow-y-auto rounded-md border divide-y">
                 {coincidencias.length === 0 && (
-                  <li className="p-3 text-sm text-muted-foreground">Ningún equipo coincide.</li>
+                  <li className="p-3 text-sm text-muted-foreground">
+                    {t('informes.noMatch')}
+                  </li>
                 )}
                 {coincidencias.map((e) => {
                   const asignado = nombreAsignado(e);
@@ -236,7 +283,9 @@ export default function GeneradorInformes() {
                           setBusqueda('');
                         }}
                       >
-                        <span className="block truncate">{asignado ?? SIN_ASIGNAR}</span>
+                        <span className="block truncate">
+                          {displayAssigned(asignado)}
+                        </span>
                         <span className="text-xs text-muted-foreground">
                           {e.codigo} · {e.imei}
                         </span>
@@ -248,50 +297,52 @@ export default function GeneradorInformes() {
             )}
           </div>
           <div className="grid gap-1 sm:col-span-2">
-            <Label>Nombre en el informe</Label>
+            <Label>{t('informes.reportName')}</Label>
             <Input
               value={equipo ? (nombreLigado ?? nombreLibre) : ''}
               disabled={!equipo || nombreLigado != null}
               onChange={(e) => setNombreLibre(e.target.value)}
               placeholder={
                 !equipo
-                  ? 'Elija un equipo'
+                  ? t('informes.pickEquipment')
                   : nombreLigado
                     ? undefined
-                    : 'Sin nombre en telemetría'
+                    : t('informes.noTelemetryName')
               }
             />
             {equipo && (
               <p className="text-[11px] text-muted-foreground">
                 {nombreLigado
-                  ? 'Tomado del nombre asignado en telemetría.'
-                  : 'Este equipo está sin asignar. Escriba el nombre que debe llevar el informe.'}
+                  ? t('informes.nameFromTelemetry')
+                  : t('informes.nameWriteHint')}
               </p>
             )}
           </div>
           <div className="grid gap-1">
-            <Label>Desde</Label>
+            <Label>{t('informes.from')}</Label>
             <Input type="date" value={desde} onChange={(e) => setDesde(e.target.value)} />
           </div>
           <div className="grid gap-1">
-            <Label>Hasta</Label>
+            <Label>{t('informes.to')}</Label>
             <Input type="date" value={hasta} onChange={(e) => setHasta(e.target.value)} />
           </div>
           <div className="grid gap-1">
-            <Label>Idioma</Label>
+            <Label>{t('informes.language')}</Label>
             <Select value={idioma} onValueChange={setIdioma}>
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="es">Español</SelectItem>
-                <SelectItem value="en">Inglés</SelectItem>
-                <SelectItem value="ambos">Español e inglés</SelectItem>
+                <SelectItem value="es">{t('informes.langEs')}</SelectItem>
+                <SelectItem value="en">{t('informes.langEn')}</SelectItem>
+                <SelectItem value="ambos">{t('informes.langBoth')}</SelectItem>
               </SelectContent>
             </Select>
           </div>
           <div className="grid gap-1">
-            <Label>Tolerancia (°C)</Label>
+            <Label>
+              {t('informes.tolerance', { unit: unidadSimbolo(tempUnidad) })}
+            </Label>
             <Input
               type="number"
               min={0}
@@ -306,14 +357,14 @@ export default function GeneradorInformes() {
               checked={reconstruir}
               onChange={(e) => setReconstruir(e.target.checked)}
             />
-            Rellenar huecos de más de 2 horas como tendencia (queda marcado, no es medición)
+            {t('informes.fillGaps')}
           </label>
           <div className="sm:col-span-2">
             <Button onClick={() => void generar()} disabled={busy || job?.status === 'running'}>
               {(busy || job?.status === 'running' || job?.status === 'queued') && (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               )}
-              Generar informe
+              {t('informes.generate')}
             </Button>
           </div>
           {error && <p className="text-sm text-destructive sm:col-span-2">{error}</p>}
@@ -325,19 +376,24 @@ export default function GeneradorInformes() {
           <CardHeader>
             <CardTitle className="text-base">
               {job.status === 'done'
-                ? 'Informe listo'
+                ? t('informes.ready')
                 : job.status === 'error'
-                  ? 'No se pudo generar'
-                  : 'Generando…'}
+                  ? t('informes.failed')
+                  : t('informes.generating')}
             </CardTitle>
             {job.result && (
               <CardDescription>
-                {job.result.dias} días · {job.result.registros} muestras · set{' '}
-                {job.result.set_point?.toFixed(1)} °C · cumplimiento{' '}
-                {job.result.cumplimiento?.toFixed(1)} % ·{' '}
-                {job.result.horas_en_rango_prom?.toFixed(1)} h en rango/día
+                {t('informes.resultSummary', {
+                  days: job.result.dias,
+                  samples: job.result.registros,
+                  set: formatTemperatura(job.result.set_point, tempUnidad),
+                  pct: job.result.cumplimiento?.toFixed(1),
+                  hours: job.result.horas_en_rango_prom?.toFixed(1),
+                })}
                 {job.result.filas_reconstruidas
-                  ? ` · ${job.result.filas_reconstruidas} muestras de tendencia`
+                  ? t('informes.trendSamples', {
+                      n: job.result.filas_reconstruidas,
+                    })
                   : ''}
               </CardDescription>
             )}
@@ -352,7 +408,9 @@ export default function GeneradorInformes() {
                     className="inline-flex items-center gap-2 text-sm underline"
                     onClick={() =>
                       void descargarArchivoInforme(job.id, nombreArchivo).catch((e) =>
-                        setError(e instanceof Error ? e.message : 'No se pudo descargar')
+                        setError(
+                          e instanceof Error ? e.message : t('informes.downloadError')
+                        )
                       )
                     }
                   >

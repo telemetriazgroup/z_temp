@@ -91,6 +91,14 @@ import {
   deleteGrupoEquipo,
 } from './lib/gruposEquiposRepository.js';
 import {
+  listProyectosForActor,
+  getProyectoById,
+  addProyecto,
+  updateProyecto,
+  deleteProyecto,
+  proyectoVisibleToActor,
+} from './lib/proyectosRepository.js';
+import {
   getAyudaSoporte,
   saveAyudaSoporte,
 } from './lib/ayudaSoporteRepository.js';
@@ -995,6 +1003,95 @@ app.delete('/reefer/api/correo/grupos-equipos/:id', (req, res) => {
       module: 'administracion',
       summary: `Eliminó grupo de equipos ${prev.nombre}`,
       targetId: id,
+    });
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
+/** Proyectos: plano + contenedores + IMEI por zona */
+app.get('/reefer/api/correo/proyectos', (req, res) => {
+  try {
+    const actor = resolveActor(req);
+    if (!actor) {
+      return res.status(401).json({ ok: false, error: 'No autenticado' });
+    }
+    res.json({ ok: true, data: listProyectosForActor(actor) });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.get('/reefer/api/correo/proyectos/:id', (req, res) => {
+  try {
+    const actor = resolveActor(req);
+    if (!actor) {
+      return res.status(401).json({ ok: false, error: 'No autenticado' });
+    }
+    const p = getProyectoById(req.params.id);
+    if (!p || !proyectoVisibleToActor(p, actor)) {
+      return res.status(404).json({ ok: false, error: 'Proyecto no encontrado' });
+    }
+    res.json({ ok: true, data: p });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/reefer/api/correo/proyectos', (req, res) => {
+  try {
+    if (!requireSuperUser(req, res)) return;
+    const actor = resolveActor(req);
+    const created = addProyecto(req.body ?? {}, actor);
+    auditActorEvent(req, {
+      action: 'proyecto.create',
+      module: 'proyectos',
+      summary: `Creó proyecto ${created.nombre}`,
+      targetId: created.id,
+      detail: {
+        contenedores: created.contenedores?.length ?? 0,
+        groupIds: created.groupIds,
+      },
+    });
+    res.json({ ok: true, data: created });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
+app.put('/reefer/api/correo/proyectos/:id', (req, res) => {
+  try {
+    if (!requireSuperUser(req, res)) return;
+    const actor = resolveActor(req);
+    const updated = updateProyecto(req.params.id, req.body ?? {}, actor);
+    auditActorEvent(req, {
+      action: 'proyecto.update',
+      module: 'proyectos',
+      summary: `Actualizó proyecto ${updated.nombre}`,
+      targetId: updated.id,
+      detail: {
+        contenedores: updated.contenedores?.length ?? 0,
+        groupIds: updated.groupIds,
+      },
+    });
+    res.json({ ok: true, data: updated });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
+app.delete('/reefer/api/correo/proyectos/:id', (req, res) => {
+  try {
+    if (!requireSuperUser(req, res)) return;
+    const actor = resolveActor(req);
+    const prev = getProyectoById(req.params.id);
+    deleteProyecto(req.params.id, actor);
+    auditActorEvent(req, {
+      action: 'proyecto.delete',
+      module: 'proyectos',
+      summary: `Eliminó proyecto ${prev?.nombre ?? req.params.id}`,
+      targetId: req.params.id,
     });
     res.json({ ok: true });
   } catch (e) {

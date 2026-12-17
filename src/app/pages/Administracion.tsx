@@ -9,12 +9,13 @@ import {
   userIsSuperAdmin,
   userIsAdmin,
   resolveUserCategory,
-  categoryLabel,
   displayNameForDevice,
 } from '../modules/usuario';
 import {
   accesoCubreDispositivo,
+  canonicalizarTokenFlota,
   imeisDuplicados,
+  tokenCubreDispositivo,
   tokenDeDispositivo,
 } from '../modules/administracion/asignacionEquipo';
 import {
@@ -334,14 +335,22 @@ export default function Administracion() {
     d: DispositivoUltimoEstado,
     setActuales: React.Dispatch<React.SetStateAction<string[]>>
   ) => {
-    const token = tokenDeDispositivo(d, imeisRepetidos);
+    let token = tokenDeDispositivo(d, imeisRepetidos);
+    // Si la flota del admin guarda CODIGO|IMEI, reutilizar esa forma.
+    if (actorAssignableImeis !== 'all') {
+      token = canonicalizarTokenFlota([...actorAssignableImeis], token);
+    }
     setActuales((prev) => {
       const sinAmbiguo = imeisRepetidos.has(d.imei)
         ? prev.filter((x) => x !== d.imei)
         : prev;
-      return sinAmbiguo.includes(token)
-        ? sinAmbiguo.filter((x) => x !== token)
-        : [...sinAmbiguo, token];
+      const yaCubierto = accesoCubreDispositivo(sinAmbiguo, d, imeisRepetidos);
+      if (yaCubierto) {
+        return sinAmbiguo.filter(
+          (x) => !tokenCubreDispositivo(x, d, imeisRepetidos)
+        );
+      }
+      return [...sinAmbiguo, token];
     });
   };
 
@@ -558,7 +567,7 @@ export default function Administracion() {
                           >
                             <div className="font-medium truncate">{u.username}</div>
                             <div className="text-[11px] text-muted-foreground flex flex-wrap gap-1 mt-0.5">
-                              <span>{categoryLabel(u)}</span>
+                              <span>{t(`roles.${resolveUserCategory(u)}`)}</span>
                               <span>·</span>
                               <span>{u.role}</span>
                             </div>
@@ -581,7 +590,7 @@ export default function Administracion() {
                                   </Badge>
                                 ) : (
                                   <Badge variant="outline" className="text-[10px] h-5 text-amber-700">
-                                    sin equipos
+                                    {t('administracion.noFleetBadge')}
                                   </Badge>
                                 )}
                               </div>
@@ -601,14 +610,14 @@ export default function Administracion() {
                 <CardTitle className="text-sm">{t('administracion.currentAssignments')}</CardTitle>
                 <CardDescription className="text-xs">
                   {selectedUser
-                    ? `${selectedUser.username} · ${categoryLabel(selectedUser)}`
-                    : 'Seleccione un usuario'}
+                    ? `${selectedUser.username} · ${t(`roles.${resolveUserCategory(selectedUser)}`)}`
+                    : t('administracion.selectUserShort')}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4 max-h-[60vh] overflow-y-auto">
                 {!selectedUser ? (
                   <p className="text-sm text-muted-foreground text-center py-8">
-                    Elija una cuenta a la izquierda
+                    {t('administracion.chooseAccountLeft')}
                   </p>
                 ) : !canAssignToSelected ? (
                   <p className="text-sm text-muted-foreground rounded-md border bg-muted/40 px-3 py-3">
@@ -619,8 +628,7 @@ export default function Administracion() {
                     {resolveUserCategory(selectedUser) === 'admin' &&
                       (selectedUser.deviceAccess?.includes('all') ?? false) && (
                         <p className="text-[11px] text-amber-800 dark:text-amber-200 rounded-md border border-amber-200 bg-amber-50/80 px-3 py-2">
-                          Esta cuenta admin tenía acceso total. Al guardar, se
-                          reemplaza por los grupos/equipos que marque.
+                          {t('administracion.adminHadFullAccess')}
                         </p>
                       )}
                     <div>
@@ -628,7 +636,7 @@ export default function Administracion() {
                         {t('administracion.assignedGroups')}
                       </p>
                       {assignedGrupos.length === 0 ? (
-                        <p className="text-xs text-muted-foreground">Ninguno</p>
+                        <p className="text-xs text-muted-foreground">{t('common.none')}</p>
                       ) : (
                         <div className="flex flex-wrap gap-1.5">
                           {assignedGrupos.map((g) => (
@@ -647,7 +655,7 @@ export default function Administracion() {
                         {t('administracion.directDevices')}
                       </p>
                       {draftImeis.length === 0 ? (
-                        <p className="text-xs text-muted-foreground">Ninguno</p>
+                        <p className="text-xs text-muted-foreground">{t('common.none')}</p>
                       ) : (
                         <div className="flex flex-wrap gap-1.5">
                           {draftImeis.map((imei) => {
@@ -711,12 +719,12 @@ export default function Administracion() {
                     </div>
                     <div>
                       <p className="text-xs font-medium text-muted-foreground mb-2">
-                        Acceso a datos desde
+                        {t('administracion.accessFrom')}
                       </p>
                       <div className="space-y-2 rounded-md border p-2">
                         <div className="grid gap-1.5">
                           <Label htmlFor="access-from-default" className="text-[11px]">
-                            Fecha por defecto (nuevos equipos)
+                            {t('administracion.accessFromDefault')}
                           </Label>
                           <Input
                             id="access-from-default"
@@ -726,9 +734,7 @@ export default function Administracion() {
                             className="h-8 text-xs"
                           />
                           <p className="text-[10px] text-muted-foreground">
-                            Si no se indica por equipo, el acceso empieza en esta
-                            fecha (o hoy al asignar). Determina resúmenes, historial,
-                            alarmas e incidentes.
+                            {t('administracion.accessFromHint')}
                           </p>
                         </div>
                         {(draftImeis.length > 0 || imeisViaGrupos.length > 0) && (
@@ -815,17 +821,15 @@ export default function Administracion() {
                 {!canAssignToSelected ? (
                   <p className="text-sm text-muted-foreground text-center py-8">
                     {t('administracion.selectUser')}
-                    {!isSuper
-                      ? ' (solo su flota autorizada)'
-                      : ''}
+                    {!isSuper ? t('administracion.fleetAuthorizedOnly') : ''}
                   </p>
                 ) : (
                   <>
                     {!isSuper && actorAssignableImeis !== 'all' && (
                       <p className="text-[11px] text-muted-foreground rounded-md border bg-muted/40 px-3 py-2">
-                        Solo puede asignar equipos de la flota que le autorizó el
-                        superadmin ({actorAssignableImeis.size} IMEI
-                        {actorAssignableImeis.size === 1 ? '' : 's'}).
+                        {t('administracion.fleetHint', {
+                          count: actorAssignableImeis.size,
+                        })}
                       </p>
                     )}
                     <div>
@@ -842,7 +846,7 @@ export default function Administracion() {
                       <ul className="space-y-1 max-h-40 overflow-y-auto border rounded-md p-1.5">
                         {filteredGruposAssign.length === 0 ? (
                           <li className="text-xs text-muted-foreground p-2 text-center">
-                            No hay grupos. Cree uno en la pestaña Grupos.
+                            {t('administracion.noGroupsYet')}
                           </li>
                         ) : (
                           filteredGruposAssign.map((g) => (

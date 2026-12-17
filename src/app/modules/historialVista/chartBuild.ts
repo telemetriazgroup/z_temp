@@ -44,9 +44,14 @@ export function seriesFromChartKeys(
   opts?: {
     colorOverrides?: Record<string, string> | null;
     labelKeys?: string[] | null;
+    /** Override de labels (p. ej. i18n). */
+    labelByKey?: Record<string, string> | null;
+    /** Unidad de display para series de temperatura. */
+    tempUnidad?: TemperaturaUnidad;
   }
 ): HistorialChartSerieDyn[] {
   const labelSet = new Set(opts?.labelKeys ?? []);
+  const tempUnit = opts?.tempUnidad ?? 'C';
   const out: HistorialChartSerieDyn[] = [];
   for (const key of chartKeys) {
     const def = getHistorialFieldDef(key);
@@ -55,6 +60,11 @@ export function seriesFromChartKeys(
     if (!s) continue;
     const override = opts?.colorOverrides?.[key];
     if (override) s.color = override;
+    const labelOverride = opts?.labelByKey?.[key];
+    if (labelOverride) s.label = labelOverride;
+    if (def.axis === 'temp') {
+      s.unit = tempUnit === 'F' ? '°F' : '°C';
+    }
     s.showValueLabels = labelSet.has(key);
     out.push(s);
   }

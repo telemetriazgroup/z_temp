@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import zBear from '../../assets/z-transparent.webp';
+import { useT } from '../i18n';
 import { cn } from './ui/utils';
 
 /** Tiempo entre mensaje 1 y mensaje 2. */
@@ -15,10 +16,11 @@ type Props = {
 
 /**
  * Overlay de carga: logo del oso + mensajes secuenciales.
- * 1) «Vinculando nuevos datos…» (1.5 s)
- * 2) «Integrando datos y analizando…» (mín. 1.5 s y hasta que waitingForData sea false)
+ * 1) linkingNewData (1.5 s)
+ * 2) integratingData (mín. 1.5 s y hasta que waitingForData sea false)
  */
 export function InicioDataSplash({ waitingForData, className }: Props) {
+  const t = useT();
   const [phase, setPhase] = useState<0 | 1>(0);
   const [visible, setVisible] = useState(true);
 
@@ -50,9 +52,7 @@ export function InicioDataSplash({ waitingForData, className }: Props) {
   if (!visible) return null;
 
   const message =
-    phase === 0
-      ? 'Vinculando nuevos datos…'
-      : 'Integrando datos y analizando…';
+    phase === 0 ? t('inicio.linkingNewData') : t('inicio.integratingData');
 
   return (
     <div

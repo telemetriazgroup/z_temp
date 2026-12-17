@@ -51,6 +51,7 @@ import {
   RefreshCw,
   FileBarChart,
   Folders,
+  FolderKanban,
   KeyRound,
   Tags,
 } from 'lucide-react';
@@ -107,9 +108,16 @@ export default function Layout() {
   const [gruposCorreo, setGruposCorreo] = useState<GrupoCorreo[]>([]);
   const { logout, user, impersonator, exitImpersonation } = useAuth();
   const { theme, toggleTheme, setTheme, ready: themeReady } = useAppTheme();
-  const { t, intlLocale, locale } = useLocale();
+  const { t, intlLocale, locale, setLocale } = useLocale();
   const navigate = useNavigate();
   const location = useLocation();
+
+  useEffect(() => {
+    const id = user?.idioma;
+    if (id === 'en' || id === 'es') {
+      if (id !== locale) setLocale(id);
+    }
+  }, [user?.idioma, locale, setLocale]);
 
   const toggleSidebar = () => {
     setSidebarExpanded((prev) => {
@@ -189,7 +197,9 @@ export default function Layout() {
     if (
       location.pathname === '/whatsapp' ||
       location.pathname === '/informes-masivos' ||
-      location.pathname === '/api-externa'
+      location.pathname === '/api-externa' ||
+      location.pathname === '/proyectos' ||
+      location.pathname.startsWith('/proyectos/')
     ) {
       navigate('/', { replace: true });
     }
@@ -229,6 +239,9 @@ export default function Layout() {
     return [
       { path: '/', label: t('nav.home'), icon: Home },
       { path: '/listado', label: t('nav.listado'), icon: List },
+      ...(userIsSuperAdmin(user)
+        ? [{ path: '/proyectos' as const, label: t('nav.proyectos'), icon: FolderKanban }]
+        : []),
       { path: '/informes', label: t('nav.informes'), icon: FileBarChart },
       ...(userIsSuperAdmin(user)
         ? [{ path: '/informes-masivos' as const, label: t('nav.campanas'), icon: Folders }]

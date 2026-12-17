@@ -26,6 +26,7 @@ import { Button } from './ui/button';
 import { Checkbox } from './ui/checkbox';
 import { cn } from './ui/utils';
 import { ZoomOut } from 'lucide-react';
+import { useLocale, useT } from '../i18n';
 
 interface Props {
   data: HistorialChartRowDyn[];
@@ -186,6 +187,8 @@ export function HistorialReeferChart({
   mostrarRango = false,
   tramos = [],
 }: Props) {
+  const t = useT();
+  const { locale } = useLocale();
   const displayIana = resolveDisplayTimeZone(zonaHoraria).iana;
   const disponibles = useMemo(
     () => seriesConDatosDyn(data, series),
@@ -250,15 +253,15 @@ export function HistorialReeferChart({
     const slice = data.slice(brush.startIndex, Math.max(brush.startIndex, brush.endIndex) + 1);
     const desde = slice[0]?.ts ?? data[0]?.ts;
     const hasta = slice[slice.length - 1]?.ts ?? data[data.length - 1]?.ts;
-    return marcasEjeFechas(desde, hasta, compact ? 12 : 32, displayIana);
-  }, [data, brush.startIndex, brush.endIndex, compact, displayIana]);
+    return marcasEjeFechas(desde, hasta, compact ? 12 : 32, displayIana, locale);
+  }, [data, brush.startIndex, brush.endIndex, compact, displayIana, locale]);
   const indiceEje = useMemo(
     () => new Map(marcasEje.map((m) => [m.t, m])),
     [marcasEje]
   );
   const tickCepillo = useCallback(
-    (ts: number) => etiquetaCepillo(ts, displayIana),
-    [displayIana]
+    (ts: number) => etiquetaCepillo(ts, displayIana, locale),
+    [displayIana, locale]
   );
 
   const tempLabel = `Temperature (${unidadSimbolo(tempUnidad)})`;
@@ -268,7 +271,7 @@ export function HistorialReeferChart({
   if (data.length === 0) {
     return (
       <p className="text-sm text-muted-foreground py-8 text-center">
-        Sin puntos para graficar en el rango.
+        {t('historial.noOfficialData')}
       </p>
     );
   }
@@ -483,17 +486,17 @@ export function HistorialReeferChart({
           )}
         >
           <p className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide mb-2 px-1 w-full">
-            Series
+            {t('historial.series')}
           </p>
           {mostrarRango && (
             <p className="text-[10px] text-muted-foreground px-1 mb-2 w-full leading-snug">
-              Línea punteada: rango normal del set. La sombra marca apagado o fuera de rango de más de 90 min.
+              {t('historial.rangeHint')}
             </p>
           )}
           {!compact && (
             <div className="flex items-center justify-between gap-1 px-1 mb-1 w-full text-[10px] text-muted-foreground">
-              <span>Visible</span>
-              <span>Valores</span>
+              <span>{t('historial.visible')}</span>
+              <span>{t('historial.values')}</span>
             </div>
           )}
           {disponibles.map((s) => {
@@ -513,7 +516,7 @@ export function HistorialReeferChart({
                   onClick={() =>
                     setEnabled((prev) => ({ ...prev, [s.key]: !on }))
                   }
-                  title={on ? 'Ocultar serie' : 'Mostrar serie'}
+                  title={on ? t('historial.hideSeries') : t('historial.showSeries')}
                 >
                   <span
                     className="h-2.5 w-2.5 shrink-0 rounded-sm"
@@ -531,7 +534,7 @@ export function HistorialReeferChart({
                         [s.key]: v === true,
                       }))
                     }
-                    aria-label={`Etiquetas de ${s.label}`}
+                    aria-label={t('historial.labelsOf', { name: s.label })}
                     title="Mostrar etiquetas de valor"
                   />
                 )}

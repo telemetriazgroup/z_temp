@@ -2,6 +2,8 @@ import React from 'react';
 import { Languages } from 'lucide-react';
 import { useLocale } from '../i18n';
 import type { AppLocale } from '../i18n';
+import { useAuth } from '../AuthContext';
+import { updateOwnProfileOnServer } from '../modules/usuario/usersServerApi';
 import {
   Select,
   SelectContent,
@@ -19,6 +21,22 @@ type Props = {
 
 export function LanguageSwitcher({ className, compact = false }: Props) {
   const { locale, setLocale, t, locales } = useLocale();
+  const { user, applyUser } = useAuth();
+
+  const onChange = async (next: AppLocale) => {
+    setLocale(next);
+    if (!user?.id || !user.username) return;
+    try {
+      const updated = await updateOwnProfileOnServer(
+        user.id,
+        { idioma: next },
+        user.username
+      );
+      applyUser({ ...updated, password: '' });
+    } catch {
+      // La UI ya cambió; el idioma de alertas se sincroniza en el próximo guardado de perfil.
+    }
+  };
 
   return (
     <div className={cn('flex items-center gap-2', className)}>
@@ -28,10 +46,7 @@ export function LanguageSwitcher({ className, compact = false }: Props) {
           {t('common.language')}
         </span>
       )}
-      <Select
-        value={locale}
-        onValueChange={(v) => setLocale(v as AppLocale)}
-      >
+      <Select value={locale} onValueChange={(v) => void onChange(v as AppLocale)}>
         <SelectTrigger
           className={cn(compact ? 'h-9 w-[7.5rem]' : 'w-[10rem]')}
           aria-label={t('common.language')}

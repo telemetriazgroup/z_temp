@@ -27,14 +27,16 @@ export function resolveTableColumnKeys(tableKeys: string[]): string[] {
 
 export function tableColumnHeader(
   key: string,
-  unidad: TemperaturaUnidad
+  unidad: TemperaturaUnidad,
+  labelOverride?: string
 ): string {
   const def = getHistorialFieldDef(key);
-  if (!def) return key;
+  if (!def) return labelOverride ?? key;
+  const label = labelOverride ?? def.label;
   if (def.axis === 'temp' || def.unit === '°C') {
-    return `${def.label} (°${unidad})`;
+    return `${label} (°${unidad})`;
   }
-  return def.label;
+  return label;
 }
 
 export function fieldDefForTableKey(key: string): HistorialFieldDef | undefined {
@@ -54,12 +56,18 @@ export function celdaVistaHistorial(
   key: string,
   zonaHoraria?: string | null,
   unidad: TemperaturaUnidad = 'C',
-  codigo?: string | null
+  codigo?: string | null,
+  intlLocale = 'es-PE'
 ): string {
   if (key === 'fecha_registro') {
     const raw = fechaRegistroRaw(row);
     if (raw == null) return '—';
-    return formatDateTimeInTz(raw, resolveDisplayTimeZone(zonaHoraria).iana);
+    return formatDateTimeInTz(
+      raw,
+      resolveDisplayTimeZone(zonaHoraria).iana,
+      undefined,
+      intlLocale
+    );
   }
   const def = getHistorialFieldDef(key);
   const sanitized = sanitizeTableValue(row, key, codigo);

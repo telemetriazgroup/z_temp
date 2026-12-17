@@ -1,9 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import type { DispositivoUltimoEstado } from '../types';
+import { buildReeferDetalleItems } from '../lib/iffReeferTelemetria';
+import { reeferTelemetriaLabelsFromT } from '../lib/reeferTelemetriaLabels';
 import {
-  buildReeferDetalleItems,
-  IFF_NO_MADURADOR_NOTA,
-} from '../lib/iffReeferTelemetria';
+  normalizeTemperaturaUnidad,
+  type TemperaturaUnidad,
+} from '../lib/temperatureUnit';
+import { useAuth } from '../AuthContext';
+import { useT } from '../i18n';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import {
   Collapsible,
@@ -15,6 +19,7 @@ import { ChevronDown, Container } from 'lucide-react';
 
 interface Props {
   dispositivo: DispositivoUltimoEstado;
+  temperaturaUnidad?: TemperaturaUnidad;
 }
 
 function DatoGrid({ items }: { items: { id: string; label: string; value: string }[] }) {
@@ -30,11 +35,20 @@ function DatoGrid({ items }: { items: { id: string; label: string; value: string
   );
 }
 
-export function EquipoReeferDetallePanel({ dispositivo }: Props) {
+export function EquipoReeferDetallePanel({
+  dispositivo,
+  temperaturaUnidad,
+}: Props) {
+  const t = useT();
+  const { user } = useAuth();
+  const unit = normalizeTemperaturaUnidad(
+    temperaturaUnidad ?? user?.temperaturaUnidad
+  );
   const [abierto, setAbierto] = useState(false);
+  const labels = useMemo(() => reeferTelemetriaLabelsFromT(t), [t]);
   const { principal, sensores, electrico, meta } = useMemo(
-    () => buildReeferDetalleItems(dispositivo),
-    [dispositivo]
+    () => buildReeferDetalleItems(dispositivo, unit, labels),
+    [dispositivo, unit, labels]
   );
 
   return (
@@ -50,12 +64,12 @@ export function EquipoReeferDetallePanel({ dispositivo }: Props) {
                 <div className="min-w-0">
                   <CardTitle className="text-base flex items-center gap-2">
                     <Container className="h-4 w-4 text-primary shrink-0" />
-                    Datos del reefer
+                    {t('equipo.reeferData')}
                   </CardTitle>
                   <p className="text-xs text-muted-foreground font-normal mt-1">
                     {abierto
-                      ? IFF_NO_MADURADOR_NOTA
-                      : 'Pulse para ver telemetría detallada del equipo.'}
+                      ? t('equipo.noRipenerNote')
+                      : t('equipo.reeferDataHint')}
                   </p>
                 </div>
                 <ChevronDown
@@ -73,25 +87,25 @@ export function EquipoReeferDetallePanel({ dispositivo }: Props) {
           <CardContent className="space-y-5 pt-0 border-t">
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">
-                Refrigeración
+                {t('equipo.refrigeration')}
               </h3>
               <DatoGrid items={principal} />
             </div>
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">
-                Sensores de carga
+                {t('equipo.cargoSensors')}
               </h3>
               <DatoGrid items={sensores} />
             </div>
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">
-                Ambiente y eléctrico
+                {t('equipo.ambientElectrical')}
               </h3>
               <DatoGrid items={electrico} />
             </div>
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">
-                Estado y telemetría
+                {t('equipo.stateTelemetry')}
               </h3>
               <DatoGrid items={meta} />
             </div>

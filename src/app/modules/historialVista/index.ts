@@ -52,3 +52,4 @@ export {
   fechaRegistroRaw,
   celdaVistaHistorial,
 } from './tableBuild';
+export { historialFieldLabel, historialPresetLabel } from './fieldLabels';

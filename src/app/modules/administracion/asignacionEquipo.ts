@@ -54,3 +54,44 @@ export function accesoCubreDispositivo(
 ): boolean {
   return tokens.some((token) => tokenCubreDispositivo(token, dispositivo, duplicados));
 }
+
+/** Equivalencia IMEI pelado ↔ CODIGO|IMEI contra la flota del actor. */
+export function tokenCubiertoPorFlota(
+  allowedTokens: string[],
+  assignToken: string
+): boolean {
+  const t = String(assignToken || '').trim();
+  if (!t) return false;
+  const allowed = (allowedTokens || []).map((x) => String(x || '').trim()).filter(Boolean);
+  if (allowed.includes(t)) return true;
+  const tUp = t.toUpperCase();
+  if (allowed.some((a) => a.toUpperCase() === tUp)) return true;
+  if (t.includes('|')) {
+    const imei = t.slice(t.indexOf('|') + 1);
+    return allowed.some((a) => !a.includes('|') && a === imei);
+  }
+  return allowed.some(
+    (a) => a.includes('|') && a.slice(a.indexOf('|') + 1) === t
+  );
+}
+
+export function canonicalizarTokenFlota(
+  allowedTokens: string[],
+  assignToken: string
+): string {
+  const t = String(assignToken || '').trim();
+  if (!t) return t;
+  const allowed = (allowedTokens || []).map((x) => String(x || '').trim()).filter(Boolean);
+  if (allowed.includes(t)) return t;
+  const exactCi = allowed.find((a) => a.toUpperCase() === t.toUpperCase());
+  if (exactCi) return exactCi;
+  if (t.includes('|')) {
+    const imei = t.slice(t.indexOf('|') + 1);
+    const bare = allowed.find((a) => !a.includes('|') && a === imei);
+    return bare || t;
+  }
+  const compound = allowed.find(
+    (a) => a.includes('|') && a.slice(a.indexOf('|') + 1) === t
+  );
+  return compound || t;
+}

@@ -27,6 +27,8 @@ import GeneradorInformes from "./pages/GeneradorInformes";
 import CampanasInformes from "./pages/CampanasInformes";
 import ApiExterna from "./pages/ApiExterna";
 import NombresEquipos from "./pages/NombresEquipos";
+import Proyectos from "./pages/Proyectos";
+import ProyectoDetalle from "./pages/ProyectoDetalle";
 import {
   appBasenameNoSlash,
   ensureBasenameTrailingSlash,
@@ -75,6 +77,14 @@ const routeTree = [
       {
         path: "listado/detalle",
         element: <EquipoDetalle />,
+      },
+      {
+        path: "proyectos",
+        element: <Proyectos />,
+      },
+      {
+        path: "proyectos/:id",
+        element: <ProyectoDetalle />,
       },
       {
         path: "administracion",

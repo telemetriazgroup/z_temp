@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../AuthContext';
 import { userHasFullDeviceAccess, userIsSuperAdmin } from '../modules/usuario';
 import {
@@ -20,21 +20,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from './ui/select';
+import { useLocale, useT } from '../i18n';
+import { resolveDisplayTimeZone } from '../lib/telemetryTimezone';
 
 const PERIODOS = [6, 8, 12, 24] as const;
-
-function fmt(iso?: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString('es-PE', {
-    timeZone: 'America/Lima',
-    day: '2-digit',
-    month: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
 
 const empty = {
   nombre: '',
@@ -47,8 +36,14 @@ const empty = {
 };
 
 export function ReportesProgramadosPanel() {
+  const t = useT();
+  const { locale } = useLocale();
   const { user } = useAuth();
   const full = userIsSuperAdmin(user) || userHasFullDeviceAccess(user);
+  const displayTz = useMemo(
+    () => resolveDisplayTimeZone(user?.zonaHoraria),
+    [user?.zonaHoraria]
+  );
   const [rows, setRows] = useState<ReporteProgramado[]>([]);
   const [form, setForm] = useState(empty);
   const [editing, setEditing] = useState<string | null>(null);
@@ -58,6 +53,22 @@ export function ReportesProgramadosPanel() {
 
   const opts = { username: user?.username, superUser: userIsSuperAdmin(user) };
 
+  const fmt = useCallback(
+    (iso?: string | null): string => {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso;
+      return d.toLocaleString(locale === 'en' ? 'en-US' : 'es-PE', {
+        timeZone: displayTz.iana,
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    },
+    [locale, displayTz.iana]
+  );
+
   const load = useCallback(async () => {
     if (!user?.username) return;
     const data = await fetchReportesProgramados(opts);
@@ -65,8 +76,10 @@ export function ReportesProgramadosPanel() {
   }, [user?.username, user?.superUser]);
 
   useEffect(() => {
-    void load().catch((e) => setError(e instanceof Error ? e.message : 'No se pudo cargar'));
-  }, [load]);
+    void load().catch((e) =>
+      setError(e instanceof Error ? e.message : t('common.unknownError'))
+    );
+  }, [load, t]);
 
   const submit = async () => {
     setSaving(true);
@@ -91,7 +104,7 @@ export function ReportesProgramadosPanel() {
       setEditing(null);
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'No se pudo guardar');
+      setError(e instanceof Error ? e.message : t('common.unknownError'));
     } finally {
       setSaving(false);
     }
@@ -102,10 +115,10 @@ export function ReportesProgramadosPanel() {
     setInfo(null);
     try {
       const r = await enviarReporteProgramado(id, opts);
-      setInfo(`Enviado: ${r.subject}`);
+      setInfo(t('correo.reportSent', { subject: r.subject }));
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'No se pudo enviar');
+      setError(e instanceof Error ? e.message : t('common.unknownError'));
     }
   };
 
@@ -113,40 +126,34 @@ export function ReportesProgramadosPanel() {
     <div className="space-y-4">
       <Card>
         <CardHeader>
-          <CardTitle>Reporte de comportamiento</CardTitle>
-          <CardDescription>
-            Aparte de las alertas por fuera de rango, fuera de línea o apagado. Se arma
-            con las muestras que el sistema guarda cada 2 minutos. La hora de envío
-            (GMT-5) abre la ventana de las últimas 6, 8, 12 o 24 horas y el correo sale
-            a los destinatarios del cliente.
-          </CardDescription>
+          <CardTitle>{t('correo.reportsTitle')}</CardTitle>
+          <CardDescription>{t('correo.reportsDesc', { tz: displayTz.label })}</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3 sm:grid-cols-2">
           <div className="grid gap-1">
-            <Label>Nombre</Label>
+            <Label>{t('correo.reportName')}</Label>
             <Input
               value={form.nombre}
               onChange={(e) => setForm((f) => ({ ...f, nombre: e.target.value }))}
-              placeholder="Cierre diario IFF"
             />
           </div>
           <div className="grid gap-1">
-            <Label>Cliente</Label>
+            <Label>{t('correo.reportClient')}</Label>
             <Input
               value={form.cliente}
               onChange={(e) => setForm((f) => ({ ...f, cliente: e.target.value }))}
             />
           </div>
           <div className="grid gap-1 sm:col-span-2">
-            <Label>Correos</Label>
+            <Label>{t('correo.reportEmails')}</Label>
             <Input
               value={form.emails}
               onChange={(e) => setForm((f) => ({ ...f, emails: e.target.value }))}
-              placeholder="cliente@empresa.com, otro@empresa.com"
+              placeholder="client@company.com, other@company.com"
             />
           </div>
           <div className="grid gap-1">
-            <Label>Cada</Label>
+            <Label>{t('correo.reportEvery')}</Label>
             <Select
               value={form.periodoHoras}
               onValueChange={(v) => setForm((f) => ({ ...f, periodoHoras: v }))}
@@ -157,7 +164,7 @@ export function ReportesProgramadosPanel() {
               <SelectContent>
                 {PERIODOS.map((h) => (
                   <SelectItem key={h} value={String(h)}>
-                    {h} horas
+                    {t('correo.reportHours', { h })}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -165,7 +172,7 @@ export function ReportesProgramadosPanel() {
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div className="grid gap-1">
-              <Label>Hora de envío</Label>
+              <Label>{t('correo.reportSendHour')}</Label>
               <Input
                 type="number"
                 min={0}
@@ -175,7 +182,7 @@ export function ReportesProgramadosPanel() {
               />
             </div>
             <div className="grid gap-1">
-              <Label>Minuto</Label>
+              <Label>{t('correo.reportMinute')}</Label>
               <Input
                 type="number"
                 min={0}
@@ -187,7 +194,7 @@ export function ReportesProgramadosPanel() {
           </div>
           {full && (
             <div className="grid gap-1">
-              <Label>Alcance</Label>
+              <Label>{t('correo.reportScope')}</Label>
               <Select
                 value={form.alcance}
                 onValueChange={(v) =>
@@ -198,15 +205,15 @@ export function ReportesProgramadosPanel() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="completa">Flota completa</SelectItem>
-                  <SelectItem value="asignada">Solo la flota de esta cuenta</SelectItem>
+                  <SelectItem value="completa">{t('correo.reportScopeFull')}</SelectItem>
+                  <SelectItem value="asignada">{t('correo.reportScopeAssigned')}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
           )}
           <div className="flex items-end gap-2">
             <Button onClick={() => void submit()} disabled={saving}>
-              {editing ? 'Actualizar reporte' : 'Programar'}
+              {editing ? t('correo.reportUpdate') : t('correo.reportSchedule')}
             </Button>
             {editing && (
               <Button
@@ -216,7 +223,7 @@ export function ReportesProgramadosPanel() {
                   setForm(empty);
                 }}
               >
-                Cancelar
+                {t('common.cancel')}
               </Button>
             )}
           </div>
@@ -230,11 +237,16 @@ export function ReportesProgramadosPanel() {
           <CardHeader className="pb-2">
             <CardTitle className="text-base flex flex-wrap items-center gap-2">
               {row.nombre}
-              <Badge variant="secondary">cada {row.periodoHoras} h</Badge>
-              <Badge variant="outline">
-                {String(row.horaEnvio).padStart(2, '0')}:{String(row.minutoEnvio).padStart(2, '0')} GMT-5
+              <Badge variant="secondary">
+                {t('correo.reportHours', { h: row.periodoHoras })}
               </Badge>
-              {row.alcance === 'completa' && <Badge>Flota completa</Badge>}
+              <Badge variant="outline">
+                {String(row.horaEnvio).padStart(2, '0')}:
+                {String(row.minutoEnvio).padStart(2, '0')} GMT-5
+              </Badge>
+              {row.alcance === 'completa' && (
+                <Badge>{t('correo.reportScopeFull')}</Badge>
+              )}
             </CardTitle>
             <CardDescription>
               {row.cliente ? `${row.cliente} · ` : ''}
@@ -243,12 +255,14 @@ export function ReportesProgramadosPanel() {
           </CardHeader>
           <CardContent className="flex flex-wrap items-center gap-3 text-sm">
             <span className="text-muted-foreground">
-              Próximo: {fmt(row.proximosEnvios?.[0])}
-              {row.lastSentAt ? ` · último envío ${fmt(row.lastSentAt)}` : ''}
+              {locale === 'en' ? 'Next' : 'Próximo'}: {fmt(row.proximosEnvios?.[0])}
+              {row.lastSentAt
+                ? ` · ${locale === 'en' ? 'last sent' : 'último envío'} ${fmt(row.lastSentAt)}`
+                : ''}
             </span>
             {row.lastError && <span className="text-destructive">{row.lastError}</span>}
             <Button size="sm" variant="outline" onClick={() => void sendNow(row.id)}>
-              Enviar ahora
+              {t('correo.runNow')}
             </Button>
             <Button
               size="sm"
@@ -266,24 +280,30 @@ export function ReportesProgramadosPanel() {
                 });
               }}
             >
-              Editar
+              {t('correo.edit')}
             </Button>
             <Button
               size="sm"
               variant="ghost"
               onClick={() =>
-                void deleteReporteProgramado(row.id, opts).then(load).catch((e) =>
-                  setError(e instanceof Error ? e.message : 'No se pudo eliminar')
-                )
+                void deleteReporteProgramado(row.id, opts)
+                  .then(load)
+                  .catch((e) =>
+                    setError(e instanceof Error ? e.message : t('common.unknownError'))
+                  )
               }
             >
-              Eliminar
+              {t('common.delete')}
             </Button>
           </CardContent>
         </Card>
       ))}
       {rows.length === 0 && (
-        <p className="text-sm text-muted-foreground">Todavía no hay reportes programados.</p>
+        <p className="text-sm text-muted-foreground">
+          {locale === 'en'
+            ? 'No scheduled reports yet.'
+            : 'Todavía no hay reportes programados.'}
+        </p>
       )}
     </div>
   );

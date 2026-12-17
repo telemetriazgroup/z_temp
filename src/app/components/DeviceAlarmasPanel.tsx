@@ -21,6 +21,7 @@ import {
   DialogTitle,
 } from './ui/dialog';
 import { Bell, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { useT } from '../i18n';
 
 interface Props {
   ultimoDato: UltimoDatoDispositivo;
@@ -28,6 +29,7 @@ interface Props {
 }
 
 export function DeviceAlarmasPanel({ ultimoDato }: Props) {
+  const t = useT();
   const { user } = useAuth();
   const showTechnical = userCanManageUsers(user);
   const alarmas = useMemo(
@@ -41,7 +43,7 @@ export function DeviceAlarmasPanel({ ultimoDato }: Props) {
       <Card className="border-dashed">
         <CardContent className="py-6 flex items-center gap-3 text-sm text-muted-foreground">
           <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
-          Sin alarmas activas en el equipo
+          {t('equipo.noActiveAlarms')}
         </CardContent>
       </Card>
     );

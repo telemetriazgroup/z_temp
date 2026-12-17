@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   PRESET_ORDER,
-  HISTORIAL_PRESETS,
   chartableFields,
   tableableFields,
   prefsFromPreset,
@@ -29,6 +28,11 @@ import {
   SelectValue,
 } from './ui/select';
 import { Loader2, Search } from 'lucide-react';
+import { useT } from '../i18n';
+import {
+  historialFieldLabel,
+  historialPresetLabel,
+} from '../modules/historialVista/fieldLabels';
 
 type Props = {
   open: boolean;
@@ -38,11 +42,16 @@ type Props = {
   onSave: (prefs: HistorialVistaPrefs) => void | Promise<void>;
 };
 
-function matchesSearch(f: HistorialFieldDef, q: string): boolean {
+function matchesSearch(
+  f: HistorialFieldDef,
+  q: string,
+  localizedLabel: string
+): boolean {
   if (!q) return true;
   const n = q.trim().toLowerCase();
   if (!n) return true;
   return (
+    localizedLabel.toLowerCase().includes(n) ||
     f.label.toLowerCase().includes(n) ||
     f.key.toLowerCase().includes(n) ||
     (f.axis != null && f.axis.toLowerCase().includes(n))
@@ -63,6 +72,7 @@ export function HistorialVistaConfigDialog({
   saving = false,
   onSave,
 }: Props) {
+  const t = useT();
   const [draft, setDraft] = useState<HistorialVistaPrefs>(initial);
   const [chartSearch, setChartSearch] = useState('');
   const [tableSearch, setTableSearch] = useState('');
@@ -79,12 +89,18 @@ export function HistorialVistaConfigDialog({
   const tableFields = useMemo(() => tableableFields(), []);
 
   const chartFiltered = useMemo(
-    () => chartFields.filter((f) => matchesSearch(f, chartSearch)),
-    [chartFields, chartSearch]
+    () =>
+      chartFields.filter((f) =>
+        matchesSearch(f, chartSearch, historialFieldLabel(f.key, t))
+      ),
+    [chartFields, chartSearch, t]
   );
   const tableFiltered = useMemo(
-    () => tableFields.filter((f) => matchesSearch(f, tableSearch)),
-    [tableFields, tableSearch]
+    () =>
+      tableFields.filter((f) =>
+        matchesSearch(f, tableSearch, historialFieldLabel(f.key, t))
+      ),
+    [tableFields, tableSearch, t]
   );
 
   const setPreset = (preset: HistorialPresetId) => {
@@ -195,18 +211,13 @@ export function HistorialVistaConfigDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Configurar vista de historial</DialogTitle>
-          <DialogDescription>
-            Elija un perfil de máquina (Reefer, Túnel, Madurador) o personalice
-            qué series ver en la gráfica y qué columnas en la tabla. Puede
-            buscar campos, marcar todos, elegir color y activar etiquetas de
-            valor. Se guarda por su usuario y este equipo.
-          </DialogDescription>
+          <DialogTitle>{t('historial.configTitle')}</DialogTitle>
+          <DialogDescription>{t('historial.configDesc')}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 py-2">
           <div className="grid gap-2">
-            <Label>Perfil</Label>
+            <Label>{t('historial.profileLabel')}</Label>
             <Select
               value={draft.preset}
               onValueChange={(v) => setPreset(v as HistorialPresetId)}
@@ -217,17 +228,19 @@ export function HistorialVistaConfigDialog({
               <SelectContent>
                 {PRESET_ORDER.map((id) => (
                   <SelectItem key={id} value={id}>
-                    {HISTORIAL_PRESETS[id].label}
+                    {historialPresetLabel(id, t)}
                   </SelectItem>
                 ))}
-                <SelectItem value="CUSTOM">Personalizado</SelectItem>
+                <SelectItem value="CUSTOM">
+                  {t('historial.presetCustom')}
+                </SelectItem>
               </SelectContent>
             </Select>
           </div>
 
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm font-medium">En gráfica</p>
+              <p className="text-sm font-medium">{t('historial.inChart')}</p>
               <div className="flex flex-wrap gap-1">
                 <Button
                   type="button"
@@ -237,7 +250,7 @@ export function HistorialVistaConfigDialog({
                   disabled={chartFilteredKeys.length === 0}
                   onClick={() => setChartKeysBulk(chartFilteredKeys, true)}
                 >
-                  Todos
+                  {t('historial.all')}
                 </Button>
                 <Button
                   type="button"
@@ -247,7 +260,7 @@ export function HistorialVistaConfigDialog({
                   disabled={chartFilteredKeys.length === 0}
                   onClick={() => setChartKeysBulk(chartFilteredKeys, false)}
                 >
-                  Ninguno
+                  {t('historial.none')}
                 </Button>
                 <Button
                   type="button"
@@ -259,7 +272,9 @@ export function HistorialVistaConfigDialog({
                     setChartKeysBulk(chartFilteredKeys, !chartAllOn)
                   }
                 >
-                  {chartAllOn ? 'Ocultar filtrados' : 'Mostrar filtrados'}
+                  {chartAllOn
+                    ? t('historial.hideFiltered')
+                    : t('historial.showFiltered')}
                 </Button>
               </div>
             </div>
@@ -268,26 +283,27 @@ export function HistorialVistaConfigDialog({
               <Input
                 value={chartSearch}
                 onChange={(e) => setChartSearch(e.target.value)}
-                placeholder="Buscar campo (ej. humedad, USDA, co2)…"
+                placeholder={t('historial.searchField')}
                 className="h-8 pl-8 text-sm"
               />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto rounded-md border p-2">
               {chartFiltered.length === 0 ? (
                 <p className="col-span-full text-xs text-muted-foreground py-4 text-center">
-                  Ningún campo coincide con la búsqueda.
+                  {t('historial.noFieldMatch')}
                 </p>
               ) : (
                 <>
                   <div className="col-span-full flex items-center justify-end gap-3 px-1 text-[10px] text-muted-foreground">
-                    <span>Serie</span>
-                    <span className="w-10 text-center">Valores</span>
-                    <span className="w-7 text-center">Color</span>
+                    <span>{t('historial.series')}</span>
+                    <span className="w-10 text-center">{t('historial.values')}</span>
+                    <span className="w-7 text-center">{t('historial.color')}</span>
                   </div>
                   {chartFiltered.map((f) => {
                     const color = colorForField(draft, f);
                     const inChart = draft.chartKeys.includes(f.key);
                     const hasLabel = (draft.labelKeys ?? []).includes(f.key);
+                    const label = historialFieldLabel(f.key, t);
                     return (
                       <div
                         key={f.key}
@@ -303,9 +319,9 @@ export function HistorialVistaConfigDialog({
                         <label
                           htmlFor={`chart-${f.key}`}
                           className="flex-1 min-w-0 cursor-pointer truncate"
-                          title={`${f.label} (${f.key})`}
+                          title={`${label} (${f.key})`}
                         >
-                          {f.label}
+                          {label}
                           <span className="text-muted-foreground ml-1">
                             ({f.axis})
                           </span>
@@ -316,15 +332,15 @@ export function HistorialVistaConfigDialog({
                           onCheckedChange={(v) =>
                             toggleLabel(f.key, v === true)
                           }
-                          aria-label={`Etiquetas de ${f.label}`}
-                          title="Mostrar etiquetas de valor"
+                          aria-label={t('historial.labelsOf', { name: label })}
+                          title={t('historial.valueLabels')}
                           className="mx-1"
                         />
                         <input
                           type="color"
                           value={color}
-                          title={`Color de ${f.label}`}
-                          aria-label={`Color de ${f.label}`}
+                          title={t('historial.colorOf', { name: label })}
+                          aria-label={t('historial.colorOf', { name: label })}
                           className="h-6 w-7 shrink-0 cursor-pointer rounded border border-input bg-transparent p-0.5"
                           onChange={(e) => setChartColor(f.key, e.target.value)}
                         />
@@ -338,7 +354,7 @@ export function HistorialVistaConfigDialog({
 
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm font-medium">En tabla</p>
+              <p className="text-sm font-medium">{t('historial.inTable')}</p>
               <div className="flex flex-wrap gap-1">
                 <Button
                   type="button"
@@ -348,7 +364,7 @@ export function HistorialVistaConfigDialog({
                   disabled={tableFilteredKeys.length === 0}
                   onClick={() => setTableKeysBulk(tableFilteredKeys, true)}
                 >
-                  Todos
+                  {t('historial.all')}
                 </Button>
                 <Button
                   type="button"
@@ -358,7 +374,7 @@ export function HistorialVistaConfigDialog({
                   disabled={tableFilteredKeys.length === 0}
                   onClick={() => setTableKeysBulk(tableFilteredKeys, false)}
                 >
-                  Ninguno
+                  {t('historial.none')}
                 </Button>
                 <Button
                   type="button"
@@ -370,7 +386,9 @@ export function HistorialVistaConfigDialog({
                     setTableKeysBulk(tableFilteredKeys, !tableAllOn)
                   }
                 >
-                  {tableAllOn ? 'Ocultar filtrados' : 'Mostrar filtrados'}
+                  {tableAllOn
+                    ? t('historial.hideFiltered')
+                    : t('historial.showFiltered')}
                 </Button>
               </div>
             </div>
@@ -379,14 +397,14 @@ export function HistorialVistaConfigDialog({
               <Input
                 value={tableSearch}
                 onChange={(e) => setTableSearch(e.target.value)}
-                placeholder="Buscar columna (ej. voltaje, alarma, etileno)…"
+                placeholder={t('historial.searchColumn')}
                 className="h-8 pl-8 text-sm"
               />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto rounded-md border p-2">
               {tableFiltered.length === 0 ? (
                 <p className="col-span-full text-xs text-muted-foreground py-4 text-center">
-                  Ninguna columna coincide con la búsqueda.
+                  {t('historial.noColumnMatch')}
                 </p>
               ) : (
                 tableFiltered.map((f) => (
@@ -399,7 +417,9 @@ export function HistorialVistaConfigDialog({
                       checked={draft.tableKeys.includes(f.key)}
                       onCheckedChange={(v) => toggleTable(f.key, v === true)}
                     />
-                    <span className="truncate">{f.label}</span>
+                    <span className="truncate">
+                      {historialFieldLabel(f.key, t)}
+                    </span>
                   </label>
                 ))
               )}
@@ -414,7 +434,7 @@ export function HistorialVistaConfigDialog({
             onClick={() => onOpenChange(false)}
             disabled={saving}
           >
-            Cancelar
+            {t('common.cancel')}
           </Button>
           <Button
             type="button"
@@ -422,7 +442,7 @@ export function HistorialVistaConfigDialog({
             onClick={() => void onSave(draft)}
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-            Guardar
+            {t('common.save')}
           </Button>
         </DialogFooter>
       </DialogContent>

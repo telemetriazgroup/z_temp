@@ -3,6 +3,7 @@ import { Search, Plus } from 'lucide-react';
 import { Input } from './ui/input';
 import { Badge } from './ui/badge';
 import { cn } from './ui/utils';
+import { useT } from '../i18n';
 
 export function EstadoConexionBadge({ estado }: { estado?: string | null }) {
   const s = String(estado ?? '').trim().toLowerCase();
@@ -57,11 +58,14 @@ interface Props {
 export function DeviceSearchPicker({
   options,
   onSelect,
-  placeholder = 'Buscar por IMEI, nombre o código…',
-  emptyMessage = 'No se encontró ningún dispositivo.',
+  placeholder,
+  emptyMessage,
   className,
 }: Props) {
+  const t = useT();
   const [query, setQuery] = useState('');
+  const ph = placeholder ?? t('correo.searchDevicePlaceholder');
+  const empty = emptyMessage ?? t('correo.noDeviceFound');
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -94,7 +98,7 @@ export function DeviceSearchPicker({
         <Input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={placeholder}
+          placeholder={ph}
           className="pl-9"
           autoComplete="off"
         />
@@ -103,12 +107,12 @@ export function DeviceSearchPicker({
       <div className="rounded-md border bg-muted/20 max-h-52 overflow-y-auto">
         {availableCount === 0 && query.trim() === '' && (
           <p className="p-3 text-sm text-muted-foreground text-center">
-            Todos los equipos visibles ya están en el grupo.
+            {t('correo.allInGroup')}
           </p>
         )}
 
         {filtered.length === 0 && query.trim() !== '' && (
-          <p className="p-3 text-sm text-muted-foreground text-center">{emptyMessage}</p>
+          <p className="p-3 text-sm text-muted-foreground text-center">{empty}</p>
         )}
 
         <ul className="divide-y">
@@ -128,13 +132,13 @@ export function DeviceSearchPicker({
                 <span className="min-w-0 truncate">{opt.label}</span>
                 <span className="flex items-center gap-2 shrink-0">
                   <EstadoConexionBadge estado={opt.estado} />
-                {!opt.disabled ? (
-                  <Plus className="h-4 w-4 shrink-0 text-primary" />
-                ) : (
-                  <span className="text-xs text-muted-foreground shrink-0">
-                    {opt.disabledReason ?? 'No disponible'}
-                  </span>
-                )}
+                  {!opt.disabled ? (
+                    <Plus className="h-4 w-4 shrink-0 text-primary" />
+                  ) : (
+                    <span className="text-xs text-muted-foreground shrink-0">
+                      {opt.disabledReason ?? t('correo.notAvailable')}
+                    </span>
+                  )}
                 </span>
               </button>
             </li>
@@ -143,7 +147,7 @@ export function DeviceSearchPicker({
       </div>
 
       <p className="text-xs text-muted-foreground">
-        {availableCount} equipo(s) disponible(s). Escriba para filtrar y pulse una fila para agregar.
+        {t('correo.availableCount', { count: availableCount })}
       </p>
     </div>
   );

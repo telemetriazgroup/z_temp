@@ -12,9 +12,7 @@ import {
   rowKeysCorreoActivosForUser,
   userHasCorreoIncidentAccess,
   incidenteVisibleParaUser,
-  diaRelativoLabel,
   incidenteDiaKey,
-  tipoEventoLabel,
 } from '../modules/correo/incidentAccess';
 import { formatUmbralAlerta } from '../modules/correo/types';
 import type { CorreoIncidente, GrupoCorreo } from '../modules/correo/types';
@@ -24,7 +22,7 @@ import { Badge } from '../components/ui/badge';
 import { Checkbox } from '../components/ui/checkbox';
 import { Label } from '../components/ui/label';
 import { Textarea } from '../components/ui/textarea';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
+import { Tabs, TabsList, TabsTrigger } from '../components/ui/tabs';
 import {
   Dialog,
   DialogContent,
@@ -53,25 +51,25 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../components/ui/utils';
-import { useT } from '../i18n';
-
-function incidenteDiaKey(inc: CorreoIncidente): string {
-  if (inc.diaCalendario) return inc.diaCalendario;
-  const ref = inc.endedAt ?? inc.enviadoAt;
-  return ref.slice(0, 10);
-}
-
-function incidenteTitulo(inc: CorreoIncidente): string {
-  if (inc.subject) return inc.subject;
-  if (inc.tipo === 'episodio_cerrado') {
-    return `Episodio ${inc.alertKind === 'apagado' ? 'apagado' : 'fuera de rango'} cerrado`;
-  }
-  return `Alerta ${inc.alertKind ?? 'correo'}`;
-}
+import { useLocale, useT } from '../i18n';
+import {
+  formatDateTimeInTz,
+  resolveDisplayTimeZone,
+} from '../lib/telemetryTimezone';
 
 export default function IncidentesCorreo() {
   const t = useT();
+  const { intlLocale } = useLocale();
   const { user } = useAuth();
+  const displayTz = useMemo(
+    () => resolveDisplayTimeZone(user?.zonaHoraria),
+    [user?.zonaHoraria]
+  );
+  const formatDt = useCallback(
+    (value: string | null | undefined) =>
+      formatDateTimeInTz(value, displayTz.iana, undefined, intlLocale),
+    [displayTz.iana, intlLocale]
+  );
   const esSuperUser = user?.superUser === true;
   const [grupos, setGrupos] = useState<GrupoCorreo[]>([]);
   const [incidentes, setIncidentes] = useState<CorreoIncidente[]>([]);
@@ -87,6 +85,45 @@ export default function IncidentesCorreo() {
 
   const rowKeysUsuario = useMemo(() => rowKeysCorreoActivosForUser(user, grupos), [user, grupos]);
   const tieneAcceso = userHasCorreoIncidentAccess(user, grupos);
+
+  const diaRelativo = useCallback(
+    (diaCalendario: string) => {
+      if (diaCalendario === meta.hoy) return t('incidentes.today');
+      if (diaCalendario === meta.ayer) return t('incidentes.yesterday');
+      return diaCalendario;
+    },
+    [meta.hoy, meta.ayer, t]
+  );
+
+  const tipoEventoLabel = useCallback(
+    (tipo: 'operaciones' | 'mantenimiento') =>
+      tipo === 'mantenimiento'
+        ? t('incidentes.eventMaintenance')
+        : t('incidentes.eventOperations'),
+    [t]
+  );
+
+  const estadoLabel = useCallback(
+    (estado: CorreoIncidente['estado']) => {
+      if (estado === 'pendiente') return t('incidentes.statusPending');
+      if (estado === 'cerrado') return t('incidentes.statusClosed');
+      return t('incidentes.statusAttended');
+    },
+    [t]
+  );
+
+  const incidenteTitulo = useCallback(
+    (inc: CorreoIncidente) => {
+      if (inc.subject) return inc.subject;
+      if (inc.tipo === 'episodio_cerrado') {
+        return inc.alertKind === 'apagado'
+          ? t('incidentes.episodeClosedOff')
+          : t('incidentes.episodeClosedRange');
+      }
+      return t('incidentes.alertFallback');
+    },
+    [t]
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -114,11 +151,11 @@ export default function IncidentesCorreo() {
       setIncidentes(visibles);
       setMeta({ hoy: res.meta.hoy, ayer: res.meta.ayer });
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Error al cargar incidentes');
+      toast.error(e instanceof Error ? e.message : t('incidentes.loadError'));
     } finally {
       setLoading(false);
     }
-  }, [user, filtro, esSuperUser, incluirArchivados]);
+  }, [user, filtro, esSuperUser, incluirArchivados, t]);
 
   useEffect(() => {
     void load();
@@ -135,6 +172,18 @@ export default function IncidentesCorreo() {
     return [...map.entries()].sort((a, b) => b[0].localeCompare(a[0]));
   }, [incidentes]);
 
+  const emptyMessage = useMemo(() => {
+    if (filtro === 'todos') return t('incidentes.empty');
+    const filter =
+      filtro === 'pendiente'
+        ? t('incidentes.emptyFilterPending')
+        : t('incidentes.emptyFilterAttended');
+    const scope = incluirArchivados
+      ? t('incidentes.emptyScopeArchived')
+      : t('incidentes.emptyScopeActive');
+    return t('incidentes.emptyFiltered', { filter, scope });
+  }, [filtro, incluirArchivados, t]);
+
   const handleComentar = async () => {
     if (detalle == null || !comentario.trim() || !user) return;
     setAccionando(true);
@@ -143,9 +192,9 @@ export default function IncidentesCorreo() {
       setDetalle(updated);
       setComentario('');
       await load();
-      toast.success('Comentario registrado');
+      toast.success(t('incidentes.toastCommentSaved'));
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Error');
+      toast.error(e instanceof Error ? e.message : t('common.error'));
     } finally {
       setAccionando(false);
     }
@@ -159,9 +208,9 @@ export default function IncidentesCorreo() {
       setDetalle(null);
       setComentario('');
       await load();
-      toast.success('Incidente marcado como atendido');
+      toast.success(t('incidentes.toastMarkedAttended'));
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Error');
+      toast.error(e instanceof Error ? e.message : t('common.error'));
     } finally {
       setAccionando(false);
     }
@@ -176,9 +225,9 @@ export default function IncidentesCorreo() {
       setDetalle(null);
       setComentario('');
       await load();
-      toast.success('Incidente archivado');
+      toast.success(t('incidentes.toastArchived'));
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Error al archivar');
+      toast.error(e instanceof Error ? e.message : t('incidentes.toastArchiveError'));
     } finally {
       setAccionando(false);
     }
@@ -191,9 +240,9 @@ export default function IncidentesCorreo() {
       const { count } = await archiveAllIncidentes(user.username);
       setArchivarTodosOpen(false);
       await load();
-      toast.success(`${count} incidente(s) archivado(s)`);
+      toast.success(t('incidentes.toastArchivedCount', { count }));
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Error al archivar');
+      toast.error(e instanceof Error ? e.message : t('incidentes.toastArchiveError'));
     } finally {
       setAccionando(false);
     }
@@ -203,7 +252,7 @@ export default function IncidentesCorreo() {
     return (
       <Card>
         <CardContent className="py-12 text-center text-muted-foreground">
-          No tiene equipos activos en grupos de correo asignados a su cuenta.
+          {t('incidentes.noDevices')}
         </CardContent>
       </Card>
     );
@@ -218,13 +267,11 @@ export default function IncidentesCorreo() {
             {t('incidentes.title')}
           </h1>
           <p className="text-muted-foreground mt-1">
-            {esSuperUser
-              ? 'Gestión de incidentes. Archivar oculta registros sin borrarlos de la base.'
-              : 'Incidentes de sus equipos activos en grupos de correo. Comente y cierre alarmas pendientes.'}
+            {esSuperUser ? t('incidentes.subtitleSuper') : t('incidentes.subtitleAdmin')}
           </p>
           {!esSuperUser && rowKeysUsuario.length > 0 && (
             <p className="text-xs text-muted-foreground mt-1">
-              {rowKeysUsuario.length} equipo(s) activo(s) en su cuenta con alertas de correo.
+              {t('incidentes.activeDevicesCount', { count: rowKeysUsuario.length })}
             </p>
           )}
         </div>
@@ -236,12 +283,12 @@ export default function IncidentesCorreo() {
               disabled={loading || accionando}
             >
               <Archive className="h-4 w-4 mr-2" />
-              Archivar todos
+              {t('incidentes.archiveAll')}
             </Button>
           )}
           <Button variant="outline" onClick={() => void load()} disabled={loading}>
             <RefreshCw className={cn('h-4 w-4 mr-2', loading && 'animate-spin')} />
-            Actualizar
+            {t('common.update')}
           </Button>
         </div>
       </div>
@@ -249,9 +296,9 @@ export default function IncidentesCorreo() {
       <div className="flex flex-wrap items-center gap-4">
         <Tabs value={filtro} onValueChange={(v) => setFiltro(v as typeof filtro)}>
           <TabsList>
-            <TabsTrigger value="pendiente">Pendientes</TabsTrigger>
-            <TabsTrigger value="atendida">Atendidas</TabsTrigger>
-            <TabsTrigger value="todos">Todas</TabsTrigger>
+            <TabsTrigger value="pendiente">{t('incidentes.pending')}</TabsTrigger>
+            <TabsTrigger value="atendida">{t('incidentes.attended')}</TabsTrigger>
+            <TabsTrigger value="todos">{t('incidentes.all')}</TabsTrigger>
           </TabsList>
         </Tabs>
         <div className="flex items-center gap-2">
@@ -261,7 +308,7 @@ export default function IncidentesCorreo() {
             onCheckedChange={(v) => setIncluirArchivados(v === true)}
           />
           <Label htmlFor="ver-archivados" className="text-sm cursor-pointer">
-            Ver archivados
+            {t('incidentes.archived')}
           </Label>
         </div>
       </div>
@@ -269,13 +316,12 @@ export default function IncidentesCorreo() {
       {loading ? (
         <div className="flex justify-center py-16 text-muted-foreground gap-2">
           <Loader2 className="h-5 w-5 animate-spin" />
-          Cargando…
+          {t('common.loading')}
         </div>
       ) : incidentes.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center text-muted-foreground">
-            No hay incidentes {filtro !== 'todos' ? filtro + 's' : ''}{' '}
-            {incluirArchivados ? '(incl. archivados)' : 'activos'} para sus equipos.
+            {emptyMessage}
           </CardContent>
         </Card>
       ) : (
@@ -284,7 +330,7 @@ export default function IncidentesCorreo() {
             <Card key={dia}>
               <CardHeader className="pb-2">
                 <CardTitle className="text-lg">
-                  {diaRelativoLabel(dia, meta.hoy, meta.ayer)}
+                  {diaRelativo(dia)}
                   <span className="text-sm font-normal text-muted-foreground ml-2">({dia})</span>
                 </CardTitle>
               </CardHeader>
@@ -313,32 +359,26 @@ export default function IncidentesCorreo() {
                         </Badge>
                       )}
                       {inc.tipo === 'episodio_cerrado' && (
-                        <Badge variant="outline">Episodio cerrado</Badge>
+                        <Badge variant="outline">{t('incidentes.badgeEpisodeClosed')}</Badge>
                       )}
                       <Badge
                         variant={
                           inc.estado === 'pendiente'
                             ? 'destructive'
-                            : inc.estado === 'cerrado'
-                              ? 'secondary'
-                              : 'secondary'
+                            : 'secondary'
                         }
                       >
-                        {inc.estado === 'pendiente'
-                          ? 'Pendiente'
-                          : inc.estado === 'cerrado'
-                            ? 'Cerrado'
-                            : 'Atendida'}
+                        {estadoLabel(inc.estado)}
                       </Badge>
                       {inc.umbralHoras != null && (
                         <Badge variant="outline">
-                          {formatUmbralAlerta(inc.umbralHoras)} fuera de rango
+                          {formatUmbralAlerta(inc.umbralHoras)} {t('incidentes.outOfRange')}
                         </Badge>
                       )}
                       {inc.archivado && (
                         <Badge variant="outline" className="gap-1">
                           <ArchiveRestore className="h-3 w-3" />
-                          Archivado
+                          {t('incidentes.badgeArchived')}
                         </Badge>
                       )}
                     </div>
@@ -348,10 +388,7 @@ export default function IncidentesCorreo() {
                     </p>
                     <p className="text-xs text-muted-foreground mt-1">
                       {inc.grupoNombre != null && <>{inc.grupoNombre} · </>}
-                      IMEI {inc.imei} ·{' '}
-                      {new Date(inc.enviadoAt).toLocaleString('es-PE', {
-                        timeZone: 'America/Lima',
-                      })}
+                      IMEI {inc.imei} · {formatDt(inc.enviadoAt)}
                     </p>
                   </button>
                 ))}
@@ -382,19 +419,16 @@ export default function IncidentesCorreo() {
                   <Badge
                     variant={detalle.estado === 'pendiente' ? 'destructive' : 'secondary'}
                   >
-                    {detalle.estado === 'pendiente'
-                      ? 'Pendiente'
-                      : detalle.estado === 'cerrado'
-                        ? 'Cerrado'
-                        : 'Atendida'}
+                    {estadoLabel(detalle.estado)}
                   </Badge>
-                  {detalle.archivado && <Badge variant="outline">Archivado</Badge>}
+                  {detalle.archivado && (
+                    <Badge variant="outline">{t('incidentes.badgeArchived')}</Badge>
+                  )}
                 </div>
                 {detalle.diaCalendario != null && (
                   <p>
-                    <strong>Día:</strong>{' '}
-                    {diaRelativoLabel(detalle.diaCalendario, meta.hoy, meta.ayer)} (
-                    {detalle.diaCalendario})
+                    <strong>{t('incidentes.day')}:</strong>{' '}
+                    {diaRelativo(detalle.diaCalendario)} ({detalle.diaCalendario})
                   </p>
                 )}
                 {detalle.descripcion != null && detalle.descripcion !== '' && (
@@ -402,48 +436,50 @@ export default function IncidentesCorreo() {
                 )}
                 {detalle.umbralHoras != null && (
                   <p>
-                    <strong>Umbral:</strong> más de {formatUmbralAlerta(detalle.umbralHoras)}
+                    <strong>{t('incidentes.threshold')}:</strong>{' '}
+                    {t('incidentes.thresholdOver', {
+                      value: formatUmbralAlerta(detalle.umbralHoras),
+                    })}
                     {detalle.horasFueraRango != null && (
-                      <> (~{detalle.horasFueraRango} h acumuladas)</>
+                      <>
+                        {' '}
+                        {t('incidentes.hoursAccumulated', {
+                          hours: detalle.horasFueraRango,
+                        })}
+                      </>
                     )}
                   </p>
                 )}
                 {detalle.durationHours != null && detalle.since != null && (
                   <p>
-                    <strong>Intervalo:</strong>{' '}
-                    {new Date(detalle.since).toLocaleString('es-PE', {
-                      timeZone: 'America/Lima',
-                    })}{' '}
-                    →{' '}
-                    {detalle.endedAt
-                      ? new Date(detalle.endedAt).toLocaleString('es-PE', {
-                          timeZone: 'America/Lima',
-                        })
-                      : '—'}{' '}
-                    (~{detalle.durationHours} h)
+                    <strong>{t('incidentes.interval')}:</strong> {formatDt(detalle.since)} →{' '}
+                    {detalle.endedAt ? formatDt(detalle.endedAt) : '—'} (~
+                    {detalle.durationHours} h)
                   </p>
                 )}
                 <p>
-                  <strong>Equipo:</strong> {detalle.descripcionEquipo} / {detalle.nombrePlataforma}
+                  <strong>{t('incidentes.device')}:</strong> {detalle.descripcionEquipo} /{' '}
+                  {detalle.nombrePlataforma}
                 </p>
                 {(detalle.destinatarios?.length ?? 0) > 0 && (
                   <p>
-                    <strong>Destinatarios:</strong> {detalle.destinatarios!.join(', ')}
+                    <strong>{t('incidentes.recipients')}:</strong>{' '}
+                    {detalle.destinatarios!.join(', ')}
                   </p>
                 )}
                 {detalle.atendidaAt != null && (
                   <p className="text-emerald-700">
-                    Atendida por {detalle.atendidaPor} el{' '}
-                    {new Date(detalle.atendidaAt).toLocaleString('es-PE', {
-                      timeZone: 'America/Lima',
+                    {t('incidentes.attendedBy', {
+                      who: detalle.atendidaPor ?? '—',
+                      when: formatDt(detalle.atendidaAt),
                     })}
                   </p>
                 )}
                 {detalle.archivadoAt != null && (
                   <p className="text-muted-foreground">
-                    Archivado por {detalle.archivadoPor ?? '—'} el{' '}
-                    {new Date(detalle.archivadoAt).toLocaleString('es-PE', {
-                      timeZone: 'America/Lima',
+                    {t('incidentes.archivedBy', {
+                      who: detalle.archivadoPor ?? '—',
+                      when: formatDt(detalle.archivadoAt),
                     })}
                   </p>
                 )}
@@ -451,14 +487,11 @@ export default function IncidentesCorreo() {
                   <div className="border rounded-md p-3 space-y-2 bg-muted/20">
                     <p className="font-medium flex items-center gap-1">
                       <MessageSquare className="h-4 w-4" />
-                      Comentarios
+                      {t('incidentes.comments')}
                     </p>
                     {detalle.comentarios.map((c) => (
                       <div key={c.id} className="text-xs border-l-2 pl-2 border-primary/40">
-                        <span className="font-medium">{c.autor}</span> ·{' '}
-                        {new Date(c.createdAt).toLocaleString('es-PE', {
-                          timeZone: 'America/Lima',
-                        })}
+                        <span className="font-medium">{c.autor}</span> · {formatDt(c.createdAt)}
                         <p className="mt-0.5">{c.texto}</p>
                       </div>
                     ))}
@@ -468,7 +501,7 @@ export default function IncidentesCorreo() {
                   <Textarea
                     value={comentario}
                     onChange={(e) => setComentario(e.target.value)}
-                    placeholder="Comentario de operaciones o mantenimiento…"
+                    placeholder={t('incidentes.commentPlaceholder')}
                     rows={3}
                   />
                 )}
@@ -482,7 +515,7 @@ export default function IncidentesCorreo() {
                     className="sm:mr-auto"
                   >
                     <Archive className="h-4 w-4 mr-2" />
-                    Archivar
+                    {t('incidentes.archive')}
                   </Button>
                 )}
                 {detalle.estado === 'pendiente' && (
@@ -493,11 +526,11 @@ export default function IncidentesCorreo() {
                       onClick={() => void handleComentar()}
                     >
                       <MessageSquare className="h-4 w-4 mr-2" />
-                      Comentar
+                      {t('incidentes.comment')}
                     </Button>
                     <Button disabled={accionando} onClick={() => void handleAtender()}>
                       <CheckCircle2 className="h-4 w-4 mr-2" />
-                      Marcar atendida
+                      {t('incidentes.markAttended')}
                     </Button>
                   </>
                 )}
@@ -510,13 +543,11 @@ export default function IncidentesCorreo() {
       <AlertDialog open={archivarOpen} onOpenChange={setArchivarOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>¿Archivar incidente?</AlertDialogTitle>
-            <AlertDialogDescription>
-              El registro permanece en la base de datos. Puede verlo activando «Ver archivados».
-            </AlertDialogDescription>
+            <AlertDialogTitle>{t('incidentes.confirmArchive')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('incidentes.confirmArchiveDesc')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={accionando}>Cancelar</AlertDialogCancel>
+            <AlertDialogCancel disabled={accionando}>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               disabled={accionando}
               onClick={(e) => {
@@ -524,7 +555,7 @@ export default function IncidentesCorreo() {
                 void handleArchivar();
               }}
             >
-              {accionando ? 'Archivando…' : 'Archivar'}
+              {accionando ? t('incidentes.archiving') : t('incidentes.archive')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -533,14 +564,13 @@ export default function IncidentesCorreo() {
       <AlertDialog open={archivarTodosOpen} onOpenChange={setArchivarTodosOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>¿Archivar todos los incidentes?</AlertDialogTitle>
+            <AlertDialogTitle>{t('incidentes.confirmArchiveAll')}</AlertDialogTitle>
             <AlertDialogDescription>
-              Se ocultarán de la lista principal pero no se eliminarán. Use «Ver archivados» para
-              consultarlos después.
+              {t('incidentes.confirmArchiveAllDesc')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={accionando}>Cancelar</AlertDialogCancel>
+            <AlertDialogCancel disabled={accionando}>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               disabled={accionando}
               onClick={(e) => {
@@ -548,7 +578,7 @@ export default function IncidentesCorreo() {
                 void handleArchivarTodos();
               }}
             >
-              {accionando ? 'Archivando…' : 'Archivar todos'}
+              {accionando ? t('incidentes.archiving') : t('incidentes.archiveAll')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

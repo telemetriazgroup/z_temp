@@ -6,8 +6,11 @@ import { imeisDuplicados } from '../modules/administracion/asignacionEquipo';
 import { fetchUltimoEstadoDispositivos } from '../api/termoking';
 import { deviceRowKey } from '../modules/correo/alertEngine';
 import type { DispositivoUltimoEstado } from '../types';
+import { joinWhatsAppNumber, splitWhatsAppNumber } from '../lib/timeZones';
+import { useT } from '../i18n';
 import { Button } from './ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
+import { Input } from './ui/input';
 
 const BASE = import.meta.env.VITE_CORREO_API_BASE ?? '/reefer/api/correo';
 
@@ -43,14 +46,12 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return body;
 }
 
-function nacionalDe(numero: string) {
-  const digits = numero.replace(/\D/g, '');
-  return digits.startsWith('51') ? digits.slice(2) : digits;
-}
-
 export function WhatsAppCuenta() {
+  const t = useT();
   const { user, applyUser } = useAuth();
-  const [nacional, setNacional] = useState(nacionalDe(user?.whatsappNumero ?? ''));
+  const initial = splitWhatsAppNumber(user?.whatsappNumero ?? '');
+  const [countryCode, setCountryCode] = useState(initial.countryCode || '51');
+  const [national, setNational] = useState(initial.national);
   const [contacto, setContacto] = useState<Contacto | null>(null);
   const [silencios, setSilencios] = useState<string[]>([]);
   const [equipos, setEquipos] = useState<DispositivoUltimoEstado[]>([]);
@@ -59,7 +60,9 @@ export function WhatsAppCuenta() {
   useEffect(() => {
     api<{ data: { numero: string; contacto: Contacto | null; silencios: string[] } }>('/mio')
       .then((body) => {
-        setNacional(nacionalDe(body.data.numero || ''));
+        const parts = splitWhatsAppNumber(body.data.numero || '');
+        setCountryCode(parts.countryCode || '51');
+        setNational(parts.national);
         setContacto(body.data.contacto);
         setSilencios(body.data.silencios ?? []);
       })
@@ -77,16 +80,19 @@ export function WhatsAppCuenta() {
   async function guardar() {
     setGuardando(true);
     try {
-      const numero = nacional.replace(/\D/g, '');
+      const numero = joinWhatsAppNumber(countryCode, national);
       const body = await api<{ data: { numero: string; contacto: Contacto | null } }>('/mio', {
         method: 'POST',
-        body: JSON.stringify({ numero: numero ? `51${numero}` : '' }),
+        body: JSON.stringify({ numero }),
       });
       setContacto(body.data.contacto);
+      const parts = splitWhatsAppNumber(body.data.numero || '');
+      setCountryCode(parts.countryCode || '51');
+      setNational(parts.national);
       if (user) applyUser({ ...user, whatsappNumero: body.data.numero, password: '' });
-      toast.success(numero ? 'Número de WhatsApp guardado' : 'Número de WhatsApp quitado');
+      toast.success(numero ? t('perfil.whatsappSaved') : t('perfil.whatsappRemoved'));
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'No se pudo guardar');
+      toast.error(e instanceof Error ? e.message : t('common.unknownError'));
     } finally {
       setGuardando(false);
     }
@@ -95,11 +101,11 @@ export function WhatsAppCuenta() {
   async function probar() {
     try {
       await api('/mio/prueba', { method: 'POST' });
-      toast.success('Prueba enviada. Responda OK, ESTADO y AYUDA en WhatsApp.');
+      toast.success(t('perfil.whatsappTestSent'));
       const body = await api<{ data: { contacto: Contacto | null } }>('/mio');
       setContacto(body.data.contacto);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'No se pudo enviar la prueba');
+      toast.error(e instanceof Error ? e.message : t('common.unknownError'));
     }
   }
 
@@ -111,7 +117,7 @@ export function WhatsAppCuenta() {
       });
       setContacto(body.data);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'No se pudo cambiar');
+      toast.error(e instanceof Error ? e.message : t('common.unknownError'));
     }
   }
 
@@ -123,49 +129,65 @@ export function WhatsAppCuenta() {
       });
       setSilencios(body.data);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'No se pudo cambiar el equipo');
+      toast.error(e instanceof Error ? e.message : t('common.unknownError'));
     }
   }
 
   const estado = !contacto
-    ? 'Sin número'
+    ? t('perfil.whatsappNoNumber')
     : contacto.alertasHabilitadas
       ? contacto.alertasPausadas
-        ? 'Aprobado, alertas pausadas'
-        : 'Aprobado para alertas'
-      : `Prueba pendiente ${contacto.pruebaRespuestas}/${contacto.pruebaRequeridas}`;
+        ? t('perfil.whatsappPaused')
+        : t('perfil.whatsappApproved')
+      : t('perfil.whatsappPending', {
+          done: contacto.pruebaRespuestas,
+          required: contacto.pruebaRequeridas,
+        });
 
   return (
     <Card>
       <CardHeader className="pb-3">
-        <CardTitle className="text-base">WhatsApp de alertas</CardTitle>
+        <CardTitle className="text-base">{t('perfil.whatsappTitle')}</CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
-        <p className="text-sm text-muted-foreground">
-          El prefijo 51 queda fijo. Guarde su número y haga la prueba de vinculación. Después llegan
-          alertas de todos los equipos de su cuenta, salvo los que desactive.
-        </p>
-        <div className="flex max-w-sm">
-          <span className="inline-flex items-center rounded-l-md border border-r-0 px-3 text-sm">+51</span>
+        <p className="text-sm text-muted-foreground">{t('perfil.whatsappHint')}</p>
+        <div className="flex max-w-md items-stretch">
+          <div className="flex items-center rounded-l-md border border-r-0 bg-muted/40 px-2 gap-0.5">
+            <span className="text-sm text-muted-foreground">+</span>
+            <Input
+              className="h-8 w-14 border-0 bg-transparent px-1 shadow-none focus-visible:ring-0"
+              inputMode="numeric"
+              aria-label={t('perfil.whatsappCountryCode')}
+              value={countryCode}
+              onChange={(e) =>
+                setCountryCode(e.target.value.replace(/\D/g, '').slice(0, 3) || '')
+              }
+              onBlur={() => {
+                if (!countryCode.trim()) setCountryCode('51');
+              }}
+            />
+          </div>
           <input
             className="h-9 flex-1 rounded-r-md border bg-background px-3 text-sm"
             inputMode="numeric"
-            placeholder="987654321"
-            value={nacional}
-            onChange={(e) => setNacional(e.target.value.replace(/\D/g, '').slice(0, 9))}
+            placeholder={t('perfil.whatsappNumberPlaceholder')}
+            value={national}
+            onChange={(e) => setNational(e.target.value.replace(/\D/g, '').slice(0, 12))}
           />
         </div>
         <p className="text-sm">{estado}</p>
         <div className="flex flex-wrap gap-2">
           <Button disabled={guardando} onClick={guardar}>
-            Guardar número
+            {t('perfil.whatsappSaveNumber')}
           </Button>
           <Button variant="outline" disabled={!contacto} onClick={probar}>
-            Prueba de vinculación
+            {t('perfil.whatsappLinkTest')}
           </Button>
           {contacto?.alertasHabilitadas && (
             <Button variant="outline" onClick={() => pausar(!contacto.alertasPausadas)}>
-              {contacto.alertasPausadas ? 'Reanudar todos' : 'Pausar todos los equipos'}
+              {contacto.alertasPausadas
+                ? t('perfil.whatsappResumeAll')
+                : t('perfil.whatsappPauseAll')}
             </Button>
           )}
         </div>
@@ -175,11 +197,18 @@ export function WhatsAppCuenta() {
               const key = deviceRowKey(d);
               const off = silencios.includes(key);
               return (
-                <label key={key} className="flex items-center justify-between gap-2 border-b px-3 py-1.5 text-sm last:border-0">
+                <label
+                  key={key}
+                  className="flex items-center justify-between gap-2 border-b px-3 py-1.5 text-sm last:border-0"
+                >
                   <span>
                     {d.codigo} · {d.imei}
                   </span>
-                  <input type="checkbox" checked={!off} onChange={() => silenciar(key, !off)} />
+                  <input
+                    type="checkbox"
+                    checked={!off}
+                    onChange={() => silenciar(key, !off)}
+                  />
                 </label>
               );
             })}

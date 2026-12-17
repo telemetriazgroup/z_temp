@@ -5,6 +5,7 @@ import type {
   UltimoEstadoDispositivosResponse,
   DispositivoUltimoEstado,
   DispositivoOrigenCodigo,
+  GrupoEquipo,
 } from '../types';
 import {
   readDeviceLocalNames,
@@ -48,7 +49,7 @@ import {
   DialogTitle,
 } from '../components/ui/dialog';
 import { useAuth } from '../AuthContext';
-import { useT } from '../i18n';
+import { useLocale, useT } from '../i18n';
 import {
   userMayAccessDispositivo,
   displayNameForDevice,
@@ -71,6 +72,10 @@ import {
   tendenciaRangoPorFlujo,
   type TendenciaRango,
 } from '../lib/temperatureUnit';
+import {
+  formatDateTimeInTz,
+  resolveDisplayTimeZone,
+} from '../lib/telemetryTimezone';
 import { TempConTendenciaRango } from '../components/TempConTendencia';
 import {
   RefreshCw,
@@ -79,7 +84,24 @@ import {
   Download,
   History,
   Info,
+  ChevronDown,
+  ChevronRight,
+  Layers,
 } from 'lucide-react';
+import {
+  fetchGruposEquiposPublic,
+  setGruposEquiposCache,
+  bucketDevicesByGroups,
+} from '../modules/administracion';
+import {
+  fetchProyectos,
+  buildUbicacionIndex,
+  lookupUbicacion,
+  type UbicacionEnProyecto,
+} from '../modules/proyectos';
+import { ProyectoUbicacionBtn } from '../components/proyectos/ProyectoUbicacionBtn';
+import { PlanoUbicacionModal } from '../components/proyectos/PlanoUbicacionModal';
+import type { Proyecto } from '../types';
 import { Historial3hModal, type Historial3hTarget } from '../components/Historial3hModal';
 import { FlotaEquipoAcciones } from '../components/FlotaEquipoAcciones';
 import { dispositivoTieneHistorialOficial } from '../api/datosOficiales';
@@ -108,12 +130,12 @@ type StatusFilter = FleetStatusFilter;
 type CodigoFilter = 'ALL' | DispositivoOrigenCodigo;
 type RangoFilter = FleetRangoFilter;
 
-const CODIGO_FILTER_OPTIONS: { id: CodigoFilter; label: string }[] = [
-  { id: 'ALL', label: 'Todos' },
-  { id: 'TUNEL', label: 'TUNEL' },
-  { id: 'STARCOOL', label: 'STARCOOL' },
-  { id: 'STARCOOL2', label: 'STARCOOL2' },
-  { id: 'TERMOKING', label: 'TERMOKING' },
+const CODIGO_FILTER_IDS: CodigoFilter[] = [
+  'ALL',
+  'TUNEL',
+  'STARCOOL',
+  'STARCOOL2',
+  'TERMOKING',
 ];
 
 function deviceRowKey(d: DispositivoUltimoEstado): string {
@@ -133,12 +155,25 @@ function apiStatusOf(
   return 'OFFLINE';
 }
 
-function formatDate(dateString: string | null): string {
+function formatDate(
+  dateString: string | null,
+  intlLocale = 'es-PE',
+  timeZoneIana?: string
+): string {
   if (dateString == null) return '—';
+  if (timeZoneIana) {
+    const formatted = formatDateTimeInTz(
+      dateString,
+      timeZoneIana,
+      undefined,
+      intlLocale
+    );
+    return formatted === '—' ? '—' : formatted.replace(',', '');
+  }
   const date = new Date(dateString);
   if (Number.isNaN(date.getTime())) return '—';
   return date
-    .toLocaleString('es-ES', {
+    .toLocaleString(intlLocale, {
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -147,6 +182,13 @@ function formatDate(dateString: string | null): string {
       second: '2-digit',
     })
     .replace(',', '');
+}
+
+function displayAssignedName(
+  nombre: string,
+  unassignedLabel: string
+): string {
+  return nombre === SIN_ASIGNAR ? unassignedLabel : nombre;
 }
 
 function getStatusColor(
@@ -170,21 +212,6 @@ function getPowerColor(power: string): string {
   return power === 'ON' ? 'bg-green-600' : 'bg-gray-600';
 }
 
-const STATUS_FILTER_OPTIONS = [
-  { id: 'ALL' as const, label: 'Todos' },
-  { id: 'ONLINE' as const, label: 'Online' },
-  { id: 'WAIT' as const, label: 'Wait' },
-  { id: 'OFFLINE' as const, label: 'Offline' },
-  { id: 'HISTORIAL' as const, label: 'Historial' },
-] as const;
-
-const RANGO_FILTER_OPTIONS = [
-  { id: 'ALL' as const, label: 'Todos' },
-  { id: 'en' as const, label: 'En rango' },
-  { id: 'fuera' as const, label: 'Fuera de rango' },
-  { id: 'apagado' as const, label: 'Apagado' },
-] as const;
-
 function mapDeviceToDisplay(
   d: DispositivoUltimoEstado,
   alertCfg?: DeviceAlertConfig | null
@@ -207,6 +234,7 @@ function mapDeviceToDisplay(
   const setPoint = d.ultimo_dato?.set_point ?? null;
   const returnAir = d.ultimo_dato?.return_air ?? null;
   const tempSupply1 = d.ultimo_dato?.temp_supply_1 ?? null;
+  const evaporationCoil = d.ultimo_dato?.evaporation_coil ?? null;
   const codigo = d.codigo ?? '—';
   const estadoRango = evaluarEstadoRangoListado(d, alertCfg);
   const enRangoPersonalizado = usaRangoPersonalizado(alertCfg);
@@ -217,7 +245,8 @@ function mapDeviceToDisplay(
     containerId: d.imei,
     status,
     power,
-    ultimaConexion: d.ultima_actualizacion,
+    ultimaConexion:
+      d.ultima_actualizacion ?? d.ultimo_dato?.created_at ?? null,
     alarmas: alarmCount,
     alarmCode,
     alarmTitle,
@@ -228,6 +257,7 @@ function mapDeviceToDisplay(
     setPoint,
     returnAir,
     tempSupply1,
+    evaporationCoil,
     estadoRango,
     enRango:
       estadoRango === 'normal' ? true : estadoRango === 'fuera' ? false : null,
@@ -254,6 +284,7 @@ function RangoBadge({
 }: {
   device: Pick<ListDevice, 'estadoRango' | 'enRangoPersonalizado'>;
 }) {
+  const t = useT();
   return (
     <div
       className={cn(
@@ -262,20 +293,26 @@ function RangoBadge({
       )}
       title={
         device.enRangoPersonalizado && device.estadoRango !== 'apagado'
-          ? 'Evaluado con rango EN RANGO personalizado'
+          ? t('listado.customRangeTitle')
           : device.estadoRango === 'apagado'
-            ? 'Equipo apagado'
+            ? t('listado.powerOffTitle')
             : undefined
       }
     >
       {device.estadoRango === 'normal' && (
-        <Badge className="bg-emerald-600 hover:bg-emerald-600">NORMAL</Badge>
+        <Badge className="bg-emerald-600 hover:bg-emerald-600">
+          {t('listado.rangeNormal')}
+        </Badge>
       )}
       {device.estadoRango === 'fuera' && (
-        <Badge className="bg-red-600 hover:bg-red-600">FUERA</Badge>
+        <Badge className="bg-red-600 hover:bg-red-600">
+          {t('listado.rangeOut')}
+        </Badge>
       )}
       {device.estadoRango === 'apagado' && (
-        <Badge className="bg-gray-700 hover:bg-gray-700">APAGADO</Badge>
+        <Badge className="bg-gray-700 hover:bg-gray-700">
+          {t('listado.rangeOff')}
+        </Badge>
       )}
       {device.estadoRango === 'indeterminado' && (
         <span className="text-muted-foreground text-xs">—</span>
@@ -299,7 +336,7 @@ function DeviceInfoPopover({
         variant="ghost"
         size="icon"
         className="h-8 w-8 shrink-0 text-muted-foreground"
-        aria-label="Ver código, status e IMEI"
+        aria-label={t('listado.viewDeviceInfo')}
         aria-expanded={open}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
@@ -382,6 +419,25 @@ function stampOfDevice(d: DispositivoUltimoEstado): string | null {
 
 export default function Listado() {
   const t = useT();
+  const { intlLocale } = useLocale();
+  const statusFilterOptions = [
+    { id: 'ALL' as const, label: t('listado.all') },
+    { id: 'ONLINE' as const, label: 'Online' },
+    { id: 'WAIT' as const, label: 'Wait' },
+    { id: 'OFFLINE' as const, label: 'Offline' },
+    { id: 'HISTORIAL' as const, label: t('listado.history') },
+  ];
+  const rangoFilterOptions = [
+    { id: 'ALL' as const, label: t('listado.all') },
+    { id: 'en' as const, label: t('listado.inRange') },
+    { id: 'fuera' as const, label: t('listado.outOfRange') },
+    { id: 'apagado' as const, label: t('listado.powerOff') },
+  ];
+  const codigoFilterOptions = CODIGO_FILTER_IDS.map((id) => ({
+    id,
+    label: id === 'ALL' ? t('listado.all') : id,
+  }));
+  const unassignedLabel = t('listado.unassigned');
   const [searchParams, setSearchParams] = useSearchParams();
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(() =>
@@ -404,10 +460,26 @@ export default function Listado() {
   } | null>(null);
   const [historial3h, setHistorial3h] = useState<Historial3hTarget | null>(null);
   const [alertConfigMap, setAlertConfigMap] = useState<Record<string, DeviceAlertConfig>>({});
+  const [grupos, setGrupos] = useState<GrupoEquipo[]>([]);
+  const [proyectos, setProyectos] = useState<Proyecto[]>([]);
+  const [planoLoc, setPlanoLoc] = useState<{
+    ubicacion: UbicacionEnProyecto;
+    label: string;
+  } | null>(null);
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const navigate = useNavigate();
   const { user } = useAuth();
   const tempUnidad = normalizeTemperaturaUnidad(user?.temperaturaUnidad);
+  const displayTz = useMemo(
+    () => resolveDisplayTimeZone(user?.zonaHoraria),
+    [user?.zonaHoraria]
+  );
   const esSuperUser = user?.superUser === true;
+  const viewByGroups = user?.verListadoPorGrupos === true;
+  const formatLastConnection = useCallback(
+    (value: string | null) => formatDate(value, intlLocale, displayTz.iana),
+    [intlLocale, displayTz.iana]
+  );
   const {
     data,
     loading: fleetLoading,
@@ -421,6 +493,27 @@ export default function Listado() {
   const [tendenciasByRow, setTendenciasByRow] = useState<
     Record<string, { retorno: TendenciaRango; suministro: TendenciaRango }>
   >({});
+
+  useEffect(() => {
+    if (!user?.username) return;
+    let cancelled = false;
+    void Promise.all([
+      viewByGroups
+        ? fetchGruposEquiposPublic(user.username).catch(() => [] as GrupoEquipo[])
+        : Promise.resolve([] as GrupoEquipo[]),
+      fetchProyectos(user.username).catch(() => [] as Proyecto[]),
+    ]).then(([gList, pList]) => {
+      if (cancelled) return;
+      if (viewByGroups) {
+        setGruposEquiposCache(gList);
+        setGrupos(gList);
+      }
+      setProyectos(pList);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewByGroups, user?.id, user?.username]);
 
   useEffect(() => {
     const dispositivos = data?.data?.dispositivos;
@@ -647,6 +740,7 @@ export default function Listado() {
       return {
         ...base,
         raw: d,
+        imei: d.imei,
         nombreAsignado,
         nameLockedByProfile:
           Boolean(user?.deviceNames?.[d.imei]) && !imeisRepetidos.has(d.imei),
@@ -658,6 +752,51 @@ export default function Listado() {
     ...filteredDevices.filter((d) => d.status === 'HISTORIAL'),
   ];
   const firstHistorialIndex = orderedDevices.findIndex((d) => d.status === 'HISTORIAL');
+
+  const groupBuckets = useMemo(() => {
+    if (!viewByGroups) return [];
+    return bucketDevicesByGroups(
+      orderedDevices,
+      grupos,
+      user?.groupIds,
+      data?.data?.dispositivos ?? []
+    ).map((b) => ({
+      ...b,
+      nombre: b.id === '__ungrouped__' ? t('listado.ungrouped') : b.nombre,
+    }));
+  }, [viewByGroups, orderedDevices, grupos, user?.groupIds, data?.data?.dispositivos, t]);
+
+  const ubicacionIndex = useMemo(
+    () => buildUbicacionIndex(proyectos, data?.data?.dispositivos ?? []),
+    [proyectos, data?.data?.dispositivos]
+  );
+
+  const ubicacionOf = useCallback(
+    (device: { imei: string; codigo?: string | null }) =>
+      lookupUbicacion(ubicacionIndex, device, imeisRepetidos),
+    [ubicacionIndex, imeisRepetidos]
+  );
+
+  const openPlano = useCallback(
+    (device: ListDevice) => {
+      const loc = ubicacionOf(device);
+      if (!loc) return;
+      setPlanoLoc({
+        ubicacion: loc,
+        label: displayAssignedName(device.nombreAsignado, unassignedLabel),
+      });
+    },
+    [ubicacionOf, unassignedLabel]
+  );
+
+  const toggleGroupExpanded = useCallback((groupId: string) => {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      return next;
+    });
+  }, []);
 
   const saveLocalName = () => {
     if (nameEdit == null) return;
@@ -753,10 +892,10 @@ export default function Listado() {
       <div className="space-y-6">
         <div className="rounded-lg border border-red-200 bg-red-50 p-6 flex flex-col items-center gap-4">
           <AlertCircle className="h-12 w-12 text-red-600" />
-          <p className="text-red-800 font-medium">Error al cargar los datos</p>
+          <p className="text-red-800 font-medium">{t('listado.loadDataError')}</p>
           <p className="text-red-700 text-sm text-center">{error}</p>
           <Button onClick={() => void load(true)} variant="outline">
-            Reintentar
+            {t('inicio.retry')}
           </Button>
         </div>
       </div>
@@ -765,27 +904,36 @@ export default function Listado() {
 
   return (
     <div className="space-y-6">
-      {mostrarOso && <OsoVelo mensaje="Procesando información…" />}
+      {mostrarOso && <OsoVelo mensaje={t('listado.processing')} />}
       {data == null ? (
         <div className="flex flex-col items-center justify-center py-16 gap-3 text-sm text-muted-foreground">
-          Preparando el listado…
+          {t('listado.preparing')}
         </div>
       ) : (
       <>
       <div className="flex justify-between items-center">
         <div>
-          <h1 className="text-3xl font-bold">{t('listado.title')}</h1>
+          <h1 className="text-3xl font-bold flex items-center gap-2">
+            {t('listado.title')}
+            {viewByGroups && (
+              <Badge variant="outline" className="gap-1 font-normal text-xs">
+                <Layers className="h-3 w-3" />
+                {t('listado.viewModeGroups')}
+              </Badge>
+            )}
+          </h1>
           <p className="text-gray-500 mt-1">
-            Gestión de equipos registrados
+            {t('listado.subtitle')}
             {fetchedAt != null && (
               <span className="text-xs text-muted-foreground ml-2">
-                · caché{' '}
-                {new Date(fetchedAt).toLocaleTimeString('es-PE', {
-                  hour: '2-digit',
-                  minute: '2-digit',
+                {t('listado.cacheAt', {
+                  when: new Date(fetchedAt).toLocaleTimeString(intlLocale, {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  }),
                 })}
-                {isStale ? ' (actualizando…)' : ''}
-                {' · auto 10 min'}
+                {isStale ? t('listado.updating') : ''}
+                {` ${t('listado.autoRefresh')}`}
               </span>
             )}
           </p>
@@ -803,7 +951,7 @@ export default function Listado() {
             {t('common.update')}
           </Button>
           <div className="text-right">
-            <div className="text-sm text-gray-500">Total de Dispositivos</div>
+            <div className="text-sm text-gray-500">{t('listado.totalDevices')}</div>
             <div className="text-3xl font-bold">
               {codigoFilter !== 'ALL' ||
               statusFilter !== 'ALL' ||
@@ -817,7 +965,7 @@ export default function Listado() {
               rangoFilter !== 'ALL' ||
               searchTerm.trim()) && (
               <div className="text-xs text-muted-foreground">
-                de {visibleDispositivos.length} visibles
+                {t('listado.ofVisible', { n: visibleDispositivos.length })}
               </div>
             )}
           </div>
@@ -834,8 +982,10 @@ export default function Listado() {
             className="max-w-md"
           />
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-sm text-muted-foreground">Estado:</span>
-            {STATUS_FILTER_OPTIONS.map(({ id, label }) => (
+            <span className="text-sm text-muted-foreground">
+              {t('listado.filterStatus')}:
+            </span>
+            {statusFilterOptions.map(({ id, label }) => (
               <Button
                 key={id}
                 type="button"
@@ -851,8 +1001,10 @@ export default function Listado() {
             ))}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-sm text-muted-foreground">Rango:</span>
-            {RANGO_FILTER_OPTIONS.map(({ id, label }) => (
+            <span className="text-sm text-muted-foreground">
+              {t('listado.filterRange')}:
+            </span>
+            {rangoFilterOptions.map(({ id, label }) => (
               <Button
                 key={id}
                 type="button"
@@ -869,8 +1021,10 @@ export default function Listado() {
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-sm text-muted-foreground">Código:</span>
-          {CODIGO_FILTER_OPTIONS.map(({ id, label }) => {
+          <span className="text-sm text-muted-foreground">
+            {t('listado.filterCode')}:
+          </span>
+          {codigoFilterOptions.map(({ id, label }) => {
             const count =
               id === 'ALL'
                 ? visibleDispositivos.length
@@ -893,17 +1047,283 @@ export default function Listado() {
         </div>
       </div>
 
-      {/* Móvil: cartas */}
+      {/* Vista por grupos */}
+      {viewByGroups && (
+        <>
+          <div className="md:hidden space-y-3">
+            {groupBuckets.map((bucket) => {
+              const open = expandedGroups.has(bucket.id);
+              return (
+                <div key={bucket.id} className="rounded-lg border bg-card shadow-sm overflow-hidden">
+                  <button
+                    type="button"
+                    className="w-full flex items-start gap-2 p-3 text-left hover:bg-muted/40"
+                    onClick={() => toggleGroupExpanded(bucket.id)}
+                    title={open ? t('listado.collapseGroup') : t('listado.expandGroup')}
+                  >
+                    {open ? (
+                      <ChevronDown className="h-4 w-4 mt-1 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-4 w-4 mt-1 shrink-0" />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-base">{bucket.nombre}</span>
+                        <Badge variant="secondary" className="text-[10px]">
+                          {t('listado.groupDevices', { count: bucket.devices.length })}
+                        </Badge>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
+                        {(
+                          [
+                            ['set', bucket.avg.setPoint],
+                            ['returnTemp', bucket.avg.returnAir],
+                            ['supply', bucket.avg.tempSupply1],
+                            ['evaporate', bucket.avg.evaporationCoil],
+                          ] as const
+                        ).map(([key, val]) => (
+                          <div key={key} className="rounded-md bg-muted/50 px-1.5 py-1.5">
+                            <div className="text-[10px] text-muted-foreground uppercase tracking-wide">
+                              {t(`listado.${key}`)}
+                            </div>
+                            <div className="text-sm font-semibold tabular-nums">
+                              {formatTemp(val, tempUnidad)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </button>
+                  {open && (
+                    <div className="border-t divide-y">
+                      {bucket.devices.map((device) => (
+                          <div
+                          key={device.rowKey}
+                          className="p-3 cursor-pointer active:bg-muted/40"
+                          onClick={() => goDetalle(device.raw)}
+                        >
+                          <div className="flex items-center gap-2">
+                            {device.power !== '—' ? (
+                              <Badge className={getPowerColor(device.power)}>{device.power}</Badge>
+                            ) : null}
+                            <span className="font-medium truncate min-w-0 flex-1">
+                              {displayAssignedName(device.nombreAsignado, unassignedLabel)}
+                            </span>
+                            {(() => {
+                              const loc = ubicacionOf(device);
+                              return loc ? (
+                                <ProyectoUbicacionBtn
+                                  ubicacion={loc}
+                                  compact
+                                  showName={false}
+                                  onOpen={() => openPlano(device)}
+                                />
+                              ) : null;
+                            })()}
+                          </div>
+                          <div className="mt-2 grid grid-cols-3 gap-2 text-center text-sm">
+                            <div>
+                              <div className="text-[10px] text-muted-foreground">{t('listado.set')}</div>
+                              <div className="font-semibold tabular-nums">
+                                {formatTemp(device.setPoint, tempUnidad)}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[10px] text-muted-foreground">
+                                {t('listado.returnTemp')}
+                              </div>
+                              <div className="tabular-nums">
+                                {formatTemp(device.returnAir, tempUnidad)}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[10px] text-muted-foreground">
+                                {t('listado.supply')}
+                              </div>
+                              <div className="tabular-nums">
+                                {formatTemp(device.tempSupply1, tempUnidad)}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="mt-2 flex items-center justify-between gap-2 text-xs">
+                            <RangoBadge device={device} />
+                            <span className="text-muted-foreground whitespace-nowrap">
+                              {formatLastConnection(device.ultimaConexion)}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="hidden md:block border rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-10" />
+                    <TableHead className="min-w-[280px]">{t('listado.name')}</TableHead>
+                    <TableHead>{t('listado.project')}</TableHead>
+                    <TableHead>{t('listado.set')}</TableHead>
+                    <TableHead>{t('listado.returnTemp')}</TableHead>
+                    <TableHead>{t('listado.supply')}</TableHead>
+                    <TableHead>{t('listado.evaporate')}</TableHead>
+                    <TableHead>{t('listado.inRange')}</TableHead>
+                    <TableHead>{t('listado.lastConnection')}</TableHead>
+                    <TableHead>{t('listado.alarms')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {groupBuckets.map((bucket) => {
+                    const open = expandedGroups.has(bucket.id);
+                    return (
+                      <React.Fragment key={bucket.id}>
+                        <TableRow
+                          className="cursor-pointer bg-muted/40 hover:bg-muted/60"
+                          onClick={() => toggleGroupExpanded(bucket.id)}
+                        >
+                          <TableCell className="text-center">
+                            {open ? (
+                              <ChevronDown className="h-4 w-4 inline" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4 inline" />
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-semibold">{bucket.nombre}</span>
+                              <Badge variant="secondary" className="text-[10px]">
+                                {t('listado.groupDevices', { count: bucket.devices.length })}
+                              </Badge>
+                              <span className="text-[11px] text-muted-foreground">
+                                {t('listado.groupAvg')}
+                              </span>
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-muted-foreground">—</TableCell>
+                          <TableCell className="text-sm tabular-nums font-semibold">
+                            {formatTemp(bucket.avg.setPoint, tempUnidad)}
+                          </TableCell>
+                          <TableCell className="text-sm tabular-nums font-semibold">
+                            {formatTemp(bucket.avg.returnAir, tempUnidad)}
+                          </TableCell>
+                          <TableCell className="text-sm tabular-nums font-semibold">
+                            {formatTemp(bucket.avg.tempSupply1, tempUnidad)}
+                          </TableCell>
+                          <TableCell className="text-sm tabular-nums font-semibold">
+                            {formatTemp(bucket.avg.evaporationCoil, tempUnidad)}
+                          </TableCell>
+                          <TableCell className="text-muted-foreground">—</TableCell>
+                          <TableCell className="text-muted-foreground">—</TableCell>
+                          <TableCell>
+                            <Badge
+                              variant={
+                                bucket.devices.some((d) => d.alarmCount > 0)
+                                  ? 'destructive'
+                                  : 'secondary'
+                              }
+                              className="tabular-nums"
+                            >
+                              {bucket.devices.reduce((n, d) => n + d.alarmCount, 0)}
+                            </Badge>
+                          </TableCell>
+                        </TableRow>
+                        {open &&
+                          bucket.devices.map((device, index) => (
+                            <TableRow
+                              key={device.rowKey}
+                              className="cursor-pointer hover:bg-muted/50"
+                              onClick={() => goDetalle(device.raw)}
+                            >
+                              <TableCell className="text-center text-sm tabular-nums text-muted-foreground">
+                                {index + 1}
+                              </TableCell>
+                              <TableCell>
+                                <div className="flex items-center gap-2 pl-2">
+                                  {device.power !== '—' ? (
+                                    <Badge className={getPowerColor(device.power)}>
+                                      {device.power}
+                                    </Badge>
+                                  ) : null}
+                                  <span className="font-medium truncate">
+                                    {displayAssignedName(device.nombreAsignado, unassignedLabel)}
+                                  </span>
+                                  <DeviceInfoPopover device={device} />
+                                </div>
+                              </TableCell>
+                              <TableCell onClick={(e) => e.stopPropagation()}>
+                                {(() => {
+                                  const loc = ubicacionOf(device);
+                                  return loc ? (
+                                    <ProyectoUbicacionBtn
+                                      ubicacion={loc}
+                                      compact
+                                      onOpen={() => openPlano(device)}
+                                    />
+                                  ) : (
+                                    <span className="text-muted-foreground">—</span>
+                                  );
+                                })()}
+                              </TableCell>
+                              <TableCell className="text-sm tabular-nums font-semibold">
+                                {formatTemp(device.setPoint, tempUnidad)}
+                              </TableCell>
+                              <TableCell className="text-sm tabular-nums">
+                                <TempConTendenciaRango
+                                  texto={formatTemp(device.returnAir, tempUnidad)}
+                                  tendencia={tendenciasByRow[device.rowKey]?.retorno}
+                                />
+                              </TableCell>
+                              <TableCell className="text-sm tabular-nums">
+                                <TempConTendenciaRango
+                                  texto={formatTemp(device.tempSupply1, tempUnidad)}
+                                  tendencia={tendenciasByRow[device.rowKey]?.suministro}
+                                />
+                              </TableCell>
+                              <TableCell className="text-sm tabular-nums">
+                                {formatTemp(device.evaporationCoil, tempUnidad)}
+                              </TableCell>
+                              <TableCell>
+                                <RangoBadge device={device} />
+                              </TableCell>
+                              <TableCell className="text-sm whitespace-nowrap">
+                                {formatLastConnection(device.ultimaConexion)}
+                              </TableCell>
+                              <TableCell>
+                                <Badge
+                                  variant={device.alarmCount > 0 ? 'destructive' : 'secondary'}
+                                  className="tabular-nums"
+                                >
+                                  {device.alarmCount}
+                                </Badge>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                      </React.Fragment>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Móvil / escritorio: lista plana */}
+      {!viewByGroups && (
+      <>
       <div className="md:hidden space-y-3">
         {orderedDevices.map((device, index) => (
           <React.Fragment key={device.rowKey}>
           {index === firstHistorialIndex && (
             <div className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-slate-900/40">
-              <div className="text-sm font-medium">Historial</div>
+              <div className="text-sm font-medium">{t('listado.historySection')}</div>
               <p className="text-xs text-muted-foreground">
-                No vinieron en la API de este mes. Siguen con su última conexión, las 3 h
-                guardadas de esa conexión y la búsqueda de historial, hasta que vuelvan a
-                conectarse.
+                {t('listado.historyHint')}
               </p>
             </div>
           )}
@@ -931,12 +1351,12 @@ export default function Listado() {
                       'font-semibold text-base truncate min-w-0 flex-1',
                       device.nombreAsignado === SIN_ASIGNAR && 'text-muted-foreground'
                     )}
-                    title={device.nombreAsignado}
+                    title={displayAssignedName(device.nombreAsignado, unassignedLabel)}
                   >
-                    {device.nombreAsignado}
+                    {displayAssignedName(device.nombreAsignado, unassignedLabel)}
                   </span>
                   {device.status === 'HISTORIAL' && (
-                    <Badge className="bg-slate-600 shrink-0">Historial</Badge>
+                    <Badge className="bg-slate-600 shrink-0">{t('listado.history')}</Badge>
                   )}
                   <DeviceInfoPopover device={device} />
                   {(userIsSuperAdmin(user) || user?.deviceAccess?.includes('all')) && (
@@ -955,7 +1375,7 @@ export default function Listado() {
                     variant="ghost"
                     size="icon"
                     className="h-8 w-8 shrink-0"
-                    title="Editar nombre"
+                    title={t('listado.editName')}
                     disabled={device.nameLockedByProfile}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -965,6 +1385,19 @@ export default function Listado() {
                     <Pencil className="h-4 w-4" />
                   </Button>
                 </div>
+                {(() => {
+                  const loc = ubicacionOf(device);
+                  return loc ? (
+                    <div className="mt-1" onClick={(e) => e.stopPropagation()}>
+                      <ProyectoUbicacionBtn
+                        ubicacion={loc}
+                        compact
+                        showName
+                        onOpen={() => openPlano(device)}
+                      />
+                    </div>
+                  ) : null;
+                })()}
               </div>
             </div>
 
@@ -1004,7 +1437,7 @@ export default function Listado() {
             <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
               <RangoBadge device={device} />
               <span className="text-muted-foreground">
-                {formatDate(device.ultimaConexion)}
+                {formatLastConnection(device.ultimaConexion)}
               </span>
               <Badge
                 variant={device.alarmCount > 0 ? 'destructive' : 'secondary'}
@@ -1023,8 +1456,8 @@ export default function Listado() {
                     className="h-7 w-7"
                     title={
                       device.status === 'HISTORIAL'
-                        ? 'Ver las 3 h guardadas de la última conexión'
-                        : 'Ver últimas 3 h'
+                        ? t('listado.view3hSaved')
+                        : t('listado.view3h')
                     }
                     onClick={(e) => {
                       e.stopPropagation();
@@ -1079,14 +1512,15 @@ export default function Listado() {
               <TableRow>
                 <TableHead className="w-12 text-center">#</TableHead>
                 <TableHead className="w-[72px]">{t('listado.power')}</TableHead>
-                <TableHead className="min-w-[420px] w-[42%]">{t('listado.name')}</TableHead>
+                <TableHead className="min-w-[320px] w-[36%]">{t('listado.name')}</TableHead>
+                <TableHead>{t('listado.project')}</TableHead>
                 <TableHead>{t('listado.set')}</TableHead>
                 <TableHead>{t('listado.returnTemp')}</TableHead>
                 <TableHead>{t('listado.supply')}</TableHead>
-                <TableHead>En rango</TableHead>
+                <TableHead>{t('listado.inRange')}</TableHead>
                 <TableHead>{t('listado.lastConnection')}</TableHead>
                 <TableHead>{t('listado.alarms')}</TableHead>
-                <TableHead className="w-[56px]" title="Últimas 3 h">
+                <TableHead className="w-[56px]" title={t('listado.last3hTitle')}>
                   3h
                 </TableHead>
                 {esSuperUser && <TableHead className="w-[90px]">JSON</TableHead>}
@@ -1097,12 +1531,10 @@ export default function Listado() {
                 <React.Fragment key={device.rowKey}>
                 {index === firstHistorialIndex && (
                   <TableRow className="hover:bg-transparent">
-                    <TableCell colSpan={esSuperUser ? 11 : 10} className="bg-slate-50 dark:bg-slate-900/40">
-                      <div className="text-sm font-medium">Historial</div>
+                    <TableCell colSpan={esSuperUser ? 12 : 11} className="bg-slate-50 dark:bg-slate-900/40">
+                      <div className="text-sm font-medium">{t('listado.historySection')}</div>
                       <p className="text-xs text-muted-foreground">
-                        No vinieron en la API de este mes. Siguen con su última conexión, las 3 h
-                        guardadas de esa conexión y la búsqueda de historial, hasta que vuelvan a
-                        conectarse.
+                        {t('listado.historyHint')}
                       </p>
                     </TableCell>
                   </TableRow>
@@ -1131,16 +1563,16 @@ export default function Listado() {
                           device.nombreAsignado === SIN_ASIGNAR &&
                             'text-muted-foreground'
                         )}
-                        title={device.nombreAsignado}
+                        title={displayAssignedName(device.nombreAsignado, unassignedLabel)}
                         onDoubleClick={(e) => {
                           e.stopPropagation();
                           handleDeviceClick(device.id);
                         }}
                       >
-                        {device.nombreAsignado}
+                        {displayAssignedName(device.nombreAsignado, unassignedLabel)}
                       </span>
                       {device.status === 'HISTORIAL' && (
-                        <Badge className="bg-slate-600 shrink-0">Historial</Badge>
+                        <Badge className="bg-slate-600 shrink-0">{t('listado.history')}</Badge>
                       )}
                       <DeviceInfoPopover device={device} />
                       {(userIsSuperAdmin(user) || user?.deviceAccess?.includes('all')) && (
@@ -1159,7 +1591,7 @@ export default function Listado() {
                         variant="ghost"
                         size="icon"
                         className="h-8 w-8 shrink-0"
-                        title="Editar nombre"
+                        title={t('listado.editName')}
                         disabled={device.nameLockedByProfile}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1169,6 +1601,20 @@ export default function Listado() {
                         <Pencil className="h-4 w-4" />
                       </Button>
                     </div>
+                  </TableCell>
+                  <TableCell onClick={(e) => e.stopPropagation()}>
+                    {(() => {
+                      const loc = ubicacionOf(device);
+                      return loc ? (
+                        <ProyectoUbicacionBtn
+                          ubicacion={loc}
+                          compact
+                          onOpen={() => openPlano(device)}
+                        />
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      );
+                    })()}
                   </TableCell>
                   <TableCell className="text-sm tabular-nums text-black dark:text-foreground font-semibold">
                     {formatTemp(device.setPoint, tempUnidad)}
@@ -1190,10 +1636,10 @@ export default function Listado() {
                   </TableCell>
                   <TableCell className="text-sm whitespace-nowrap">
                     <div className="flex flex-col gap-1">
-                      <span>{formatDate(device.ultimaConexion)}</span>
+                      <span>{formatLastConnection(device.ultimaConexion)}</span>
                       {device.raw.regularizacion?.at && (
                         <span className="text-[10px] uppercase tracking-wide text-amber-700 dark:text-amber-300">
-                          Regularización
+                          {t('listado.regularization')}
                         </span>
                       )}
                     </div>
@@ -1217,8 +1663,8 @@ export default function Listado() {
                         className="h-8 w-8"
                         title={
                           device.status === 'HISTORIAL'
-                            ? 'Ver las 3 h guardadas de la última conexión'
-                            : 'Ver últimas 3 h acumuladas'
+                            ? t('listado.view3hSaved')
+                            : t('listado.view3hAccumulated')
                         }
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1268,12 +1714,25 @@ export default function Listado() {
           </Table>
         </div>
       </div>
+      </>
+      )}
 
       {filteredDevices.length === 0 && (
         <div className="text-center py-12 text-gray-500">
           {t('listado.notFound')}
         </div>
       )}
+
+      <PlanoUbicacionModal
+        open={planoLoc != null}
+        onOpenChange={(open) => {
+          if (!open) setPlanoLoc(null);
+        }}
+        ubicacion={planoLoc?.ubicacion ?? null}
+        dispositivos={data?.data?.dispositivos ?? []}
+        tempUnidad={tempUnidad}
+        deviceLabel={planoLoc?.label}
+      />
 
       <Historial3hModal
         open={historial3h != null}
@@ -1291,13 +1750,15 @@ export default function Listado() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Nombre del equipo</DialogTitle>
+            <DialogTitle>{t('listado.editNameTitle')}</DialogTitle>
             <DialogDescription>
-              Equipo {nameEdit?.containerId}
-              {nameEdit?.codigo != null && nameEdit.codigo !== '—' && (
-                <> · {nameEdit.codigo}</>
-              )}
-              . Se guarda en el servidor (visible para todos los usuarios) y se registra en el historial de cambios.
+              {t('listado.editNameDesc', {
+                id: nameEdit?.containerId ?? '',
+                code:
+                  nameEdit?.codigo != null && nameEdit.codigo !== '—'
+                    ? ` · ${nameEdit.codigo}`
+                    : '',
+              })}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
@@ -1307,7 +1768,7 @@ export default function Listado() {
                 nameEdit &&
                 setNameEdit({ ...nameEdit, draft: e.target.value })
               }
-              placeholder={SIN_ASIGNAR}
+              placeholder={unassignedLabel}
               autoFocus
               onKeyDown={(e) => {
                 if (e.key === 'Enter') saveLocalName();
@@ -1315,25 +1776,29 @@ export default function Listado() {
             />
             {nameEdit != null && nameEdit.nombreAnterior !== SIN_ASIGNAR && (
               <p className="text-xs text-muted-foreground">
-                Nombre actual: <span className="font-medium">{nameEdit.nombreAnterior}</span>
+                {t('listado.currentName', { name: nameEdit.nombreAnterior })}
               </p>
             )}
             {nameHistory.length > 0 && (
               <div className="rounded-md border max-h-[180px] overflow-y-auto">
                 <div className="px-3 py-2 text-xs font-medium border-b bg-muted/40">
-                  Historial de nombres
+                  {t('listado.nameHistoryTitle')}
                 </div>
                 <ul className="divide-y text-xs">
                   {nameHistory.map((h) => (
                     <li key={h.id} className="px-3 py-2">
                       <div className="text-muted-foreground">
-                        {new Date(h.changedAt).toLocaleString('es-ES')}
+                        {new Date(h.changedAt).toLocaleString(intlLocale)}
                         {h.usuario != null && <> · {h.usuario}</>}
                       </div>
                       <div>
-                        <span className="line-through text-muted-foreground">{h.nombreAnterior}</span>
+                        <span className="line-through text-muted-foreground">
+                          {displayAssignedName(h.nombreAnterior, unassignedLabel)}
+                        </span>
                         {' → '}
-                        <span className="font-medium">{h.nombreNuevo}</span>
+                        <span className="font-medium">
+                          {displayAssignedName(h.nombreNuevo, unassignedLabel)}
+                        </span>
                       </div>
                     </li>
                   ))}
@@ -1343,10 +1808,10 @@ export default function Listado() {
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setNameEdit(null)}>
-              Cancelar
+              {t('common.cancel')}
             </Button>
             <Button type="button" onClick={saveLocalName}>
-              Guardar
+              {t('common.save')}
             </Button>
           </DialogFooter>
         </DialogContent>

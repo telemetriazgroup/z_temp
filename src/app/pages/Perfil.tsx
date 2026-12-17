@@ -32,11 +32,14 @@ import {
   Sun,
   Moon,
   Thermometer,
+  Layers,
 } from 'lucide-react';
+import { Checkbox } from '../components/ui/checkbox';
 import { useAppTheme } from '../ThemeContext';
 import { useLocale } from '../i18n';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
 import { resolveUserCategory } from '../modules/usuario';
+import { listProfileTimeZoneOptions } from '../lib/timeZones';
 
 function initialsOf(user: {
   displayName?: string;
@@ -60,7 +63,8 @@ function initialsOf(user: {
 export default function Perfil() {
   const { user, applyUser } = useAuth();
   const { theme, setTheme, ready: themeReady } = useAppTheme();
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
+  const timeZoneOptions = useMemo(() => listProfileTimeZoneOptions(), []);
   const roleLabel = (u: { superUser?: boolean; category?: string; role?: string }) => {
     const c = resolveUserCategory(u as import('../types').User);
     if (c === 'superadmin') return t('roles.superadmin');
@@ -78,6 +82,12 @@ export default function Perfil() {
   const [temperaturaUnidad, setTemperaturaUnidad] = useState(
     normalizeTemperaturaUnidad(user?.temperaturaUnidad)
   );
+  const [verListadoPorGrupos, setVerListadoPorGrupos] = useState(
+    user?.verListadoPorGrupos === true
+  );
+  const canToggleGroupsView =
+    resolveUserCategory(user as import('../types').User) === 'admin' ||
+    resolveUserCategory(user as import('../types').User) === 'superadmin';
   const [avatarUrl, setAvatarUrl] = useState(user?.avatarUrl ?? '');
   const [avatarDirty, setAvatarDirty] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -99,6 +109,7 @@ export default function Perfil() {
     setSexo(user?.sexo ?? '');
     setZonaHoraria(user?.zonaHoraria ?? 'GMT-5');
     setTemperaturaUnidad(normalizeTemperaturaUnidad(user?.temperaturaUnidad));
+    setVerListadoPorGrupos(user?.verListadoPorGrupos === true);
     if (!avatarDirty) setAvatarUrl(user?.avatarUrl ?? '');
   }, [user, avatarDirty]);
 
@@ -168,6 +179,10 @@ export default function Perfil() {
           displayName: [nombres.trim(), apellidos.trim()].filter(Boolean).join(' '),
           zonaHoraria,
           temperaturaUnidad,
+          idioma: locale,
+          ...(canToggleGroupsView
+            ? { verListadoPorGrupos }
+            : {}),
           ...(avatarDirty ? { avatarUrl: avatarUrl || '' } : {}),
           ...(newPassword ? { currentPassword, newPassword } : {}),
         },
@@ -393,15 +408,28 @@ export default function Perfil() {
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div className="max-w-xs space-y-1.5">
-            <Label>Zona horaria</Label>
+          <div className="max-w-lg space-y-1.5">
+            <Label>{t('perfil.timezoneLabel')}</Label>
+            <p className="text-xs text-muted-foreground">{t('perfil.timezoneHint')}</p>
             <Select value={zonaHoraria} onValueChange={setZonaHoraria}>
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="GMT-5">GMT-5 (Lima / Bogotá)</SelectItem>
-                <SelectItem value="GMT-4">GMT-4 (Caracas / La Paz)</SelectItem>
+              <SelectContent className="max-h-72">
+                {timeZoneOptions
+                  .filter((o) => o.group === 'gmt')
+                  .map((o) => (
+                    <SelectItem key={o.value} value={o.value}>
+                      {o.label}
+                    </SelectItem>
+                  ))}
+                {timeZoneOptions
+                  .filter((o) => o.group === 'iana')
+                  .map((o) => (
+                    <SelectItem key={o.value} value={o.value}>
+                      {o.label}
+                    </SelectItem>
+                  ))}
               </SelectContent>
             </Select>
           </div>
@@ -436,6 +464,34 @@ export default function Perfil() {
           </div>
         </CardContent>
       </Card>
+
+      {canToggleGroupsView && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base flex items-center gap-2">
+              <Layers className="h-4 w-4" />
+              {t('perfil.viewByGroups')}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="flex items-start gap-3">
+              <Checkbox
+                id="perfil-ver-grupos"
+                checked={verListadoPorGrupos}
+                onCheckedChange={(v) => setVerListadoPorGrupos(v === true)}
+              />
+              <div className="grid gap-1 leading-none">
+                <Label htmlFor="perfil-ver-grupos" className="cursor-pointer">
+                  {t('perfil.viewByGroups')}
+                </Label>
+                <p className="text-[11px] text-muted-foreground">
+                  {t('perfil.viewByGroupsHint')}
+                </p>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader className="pb-3">

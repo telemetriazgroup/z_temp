@@ -3,6 +3,8 @@
  * Fuente de verdad narrativa: /Ayuda_usuario.md
  */
 
+import { MANUAL_POR_ROL_EN } from './manualPorRol.en';
+
 export type ManualRole = 'superadmin' | 'admin' | 'monitoreo';
 
 export interface ManualSection {
@@ -256,6 +258,10 @@ export const MANUAL_POR_ROL: Record<ManualRole, ManualRoleGuide> = {
     ],
   },
 };
+
+export function getManualPorRol(locale: 'es' | 'en'): Record<ManualRole, ManualRoleGuide> {
+  return locale === 'en' ? MANUAL_POR_ROL_EN : MANUAL_POR_ROL;
+}
 
 export const MANUAL_ROLES_ORDER: ManualRole[] = [
   'monitoreo',

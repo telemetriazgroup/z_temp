@@ -1,4 +1,10 @@
-const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'set', 'oct', 'nov', 'dic'];
+const MESES_ES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'set', 'oct', 'nov', 'dic'];
+const MESES_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function mesesForLocale(locale?: string): string[] {
+  if (locale?.toLowerCase().startsWith('en')) return MESES_EN;
+  return MESES_ES;
+}
 
 export type MarcaEjeFecha = {
   t: number;
@@ -51,16 +57,18 @@ export function marcasEjeFechas(
   minMs: number,
   maxMs: number,
   maxMarcas = 16,
-  timeZone = 'America/Lima'
+  timeZone = 'America/Lima',
+  locale = 'es'
 ): MarcaEjeFecha[] {
   if (!Number.isFinite(minMs)) return [];
+  const meses = mesesForLocale(locale);
   const fin = Number.isFinite(maxMs) && maxMs > minMs ? maxMs : minMs + 60_000;
   const paso = pasoMinutos(fin - minMs, maxMarcas);
   const pasoMs = paso * 60_000;
   const marcas: MarcaEjeFecha[] = [
     {
       t: minMs,
-      texto: `${partesEnZona(minMs, timeZone).day} ${MESES[partesEnZona(minMs, timeZone).month - 1]}`,
+      texto: `${partesEnZona(minMs, timeZone).day} ${meses[partesEnZona(minMs, timeZone).month - 1]}`,
       fecha: true,
     },
   ];
@@ -72,7 +80,7 @@ export function marcasEjeFechas(
     const cambia = p.clave !== dia;
     const lejos = cursor - marcas[marcas.length - 1].t >= pasoMs * 0.35;
     if (cambia) {
-      const texto = `${p.day} ${MESES[p.month - 1]}`;
+      const texto = `${p.day} ${meses[p.month - 1]}`;
       if (lejos) marcas.push({ t: cursor, texto, fecha: true });
       else marcas[marcas.length - 1] = { t: cursor, texto, fecha: true };
       dia = p.clave;
@@ -88,7 +96,12 @@ export function marcasEjeFechas(
   return marcas;
 }
 
-export function etiquetaCepillo(ms: number, timeZone = 'America/Lima'): string {
+export function etiquetaCepillo(
+  ms: number,
+  timeZone = 'America/Lima',
+  locale = 'es'
+): string {
   const p = partesEnZona(ms, timeZone);
-  return `${p.day} ${MESES[p.month - 1]} ${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`;
+  const meses = mesesForLocale(locale);
+  return `${p.day} ${meses[p.month - 1]} ${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`;
 }

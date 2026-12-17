@@ -11,7 +11,9 @@ export {
   defaultAyudaSoporteContent,
 } from './types';
 export { fetchAyudaSoporte, saveAyudaSoporte } from './ayudaServerApi';
+export { getPasosManual, type PasoManual } from './manualIlustrado';
 export {
+  getManualPorRol,
   MANUAL_POR_ROL,
   MANUAL_ROLES_ORDER,
   resolveManualRole,

@@ -1,7 +1,12 @@
 import type { DeviceAlertConfig } from './types';
 import type { DispositivoUltimoEstado } from '../../types';
 import { powerStateEfectivo } from '../../lib/powerEfectivo';
-import { toFiniteNumber } from '../../lib/temperatureUnit';
+import {
+  celsiusToDisplay,
+  deltaCelsiusToDisplay,
+  toFiniteNumber,
+  type TemperaturaUnidad,
+} from '../../lib/temperatureUnit';
 
 export function isEquipoApagado(dispositivo: DispositivoUltimoEstado): boolean | null {
   const efectivo = powerStateEfectivo(dispositivo.ultimo_dato, dispositivo.codigo);
@@ -121,17 +126,30 @@ export function computeRangoLimites(
 
 export function formatRangoTemperatura(
   setPoint: unknown,
-  cfg: DeviceAlertConfig | null | undefined
+  cfg: DeviceAlertConfig | null | undefined,
+  unit: TemperaturaUnidad = 'C',
+  labels?: { custom?: string }
 ): string {
   const rango = computeRangoLimites(setPoint, cfg);
   if (rango == null) return '—';
-  const sp = `${rango.setPoint.toFixed(1)} °C`;
-  const banda = `${rango.min.toFixed(1)} … ${rango.max.toFixed(1)} °C`;
+  const fmt = (celsius: number) => {
+    const v = celsiusToDisplay(celsius, unit);
+    return v == null ? '—' : `${v.toFixed(1)} °${unit}`;
+  };
+  const fmtDelta = (deltaC: number) => {
+    const v = deltaCelsiusToDisplay(deltaC, unit);
+    return v == null ? '—' : v.toFixed(1);
+  };
+  const sp = fmt(rango.setPoint);
+  const banda = `${fmt(rango.min)} … ${fmt(rango.max)}`;
   const tol =
     rango.margenInferior === rango.margenSuperior
-      ? `±${rango.margenInferior} °C`
-      : `−${rango.margenInferior}/+${rango.margenSuperior} °C`;
-  return rango.personalizado ? `${banda} (SP ${sp}, personalizado)` : `${banda} (SP ${sp}, ${tol})`;
+      ? `±${fmtDelta(rango.margenInferior)} °${unit}`
+      : `−${fmtDelta(rango.margenInferior)}/+${fmtDelta(rango.margenSuperior)} °${unit}`;
+  const customLabel = labels?.custom ?? 'custom';
+  return rango.personalizado
+    ? `${banda} (SP ${sp}, ${customLabel})`
+    : `${banda} (SP ${sp}, ${tol})`;
 }
 
 function enBandaSetpoint(

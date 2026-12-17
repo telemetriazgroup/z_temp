@@ -1,0 +1,145 @@
+[
+  {
+    "id": "prj-national-usa-v01",
+    "nombre": "NATIONAL USA – V01",
+    "descripcion": "Plano 10020262014-V01. Contenedores N-01…N-07 con máquinas reefer (azul) mapeadas a telemetría.",
+    "planoUrl": "/reefer/planos/national-usa-10020262014-v01.png",
+    "ownerUsername": "NATIONAL_USA",
+    "groupIds": [
+      "geq-usa-4xl-1797536038166",
+      "geq-usa-3xl-1797536038169"
+    ],
+    "contenedores": [
+      {
+        "id": "ctr-n01",
+        "codigo": "N-01",
+        "label": "N-01",
+        "rect": {
+          "x": 7.5,
+          "y": 36,
+          "w": 42,
+          "h": 16.1
+        },
+        "tieneMaquinaReefer": true,
+        "maquinaRect": {
+          "x": 7.3,
+          "y": 38,
+          "w": 2,
+          "h": 12
+        },
+        "groupId": "geq-usa-3xl-1797536038169",
+        "deviceToken": "TUNEL|NATIONAL_USA_UNIT555"
+      },
+      {
+        "id": "ctr-n02",
+        "codigo": "N-02",
+        "label": "N-02",
+        "rect": {
+          "x": 7.5,
+          "y": 52.1,
+          "w": 42,
+          "h": 15.6
+        },
+        "tieneMaquinaReefer": false,
+        "groupId": null,
+        "deviceToken": null
+      },
+      {
+        "id": "ctr-n03",
+        "codigo": "N-03",
+        "label": "N-03",
+        "rect": {
+          "x": 7.5,
+          "y": 67.7,
+          "w": 42,
+          "h": 15.2
+        },
+        "tieneMaquinaReefer": true,
+        "maquinaRect": {
+          "x": 7.3,
+          "y": 69.5,
+          "w": 2,
+          "h": 12
+        },
+        "groupId": "geq-usa-3xl-1797536038169",
+        "deviceToken": "TUNEL|NATIONAL_USA_UNIT444"
+      },
+      {
+        "id": "ctr-n04",
+        "codigo": "N-04",
+        "label": "N-04",
+        "rect": {
+          "x": 51.5,
+          "y": 21,
+          "w": 42,
+          "h": 15
+        },
+        "tieneMaquinaReefer": true,
+        "maquinaRect": {
+          "x": 92.3,
+          "y": 22.6,
+          "w": 1.8,
+          "h": 12
+        },
+        "groupId": "geq-usa-4xl-1797536038166",
+        "deviceToken": "TUNEL|NATIONAL_USA_UNIT333"
+      },
+      {
+        "id": "ctr-n05",
+        "codigo": "N-05",
+        "label": "N-05",
+        "rect": {
+          "x": 51.5,
+          "y": 36,
+          "w": 42,
+          "h": 16.1
+        },
+        "tieneMaquinaReefer": true,
+        "maquinaRect": {
+          "x": 92.3,
+          "y": 38,
+          "w": 1.8,
+          "h": 12
+        },
+        "groupId": "geq-usa-4xl-1797536038166",
+        "deviceToken": "TUNEL|NATIONAL_USA_UNIT222"
+      },
+      {
+        "id": "ctr-n06",
+        "codigo": "N-06",
+        "label": "N-06",
+        "rect": {
+          "x": 51.5,
+          "y": 52.1,
+          "w": 42,
+          "h": 15.6
+        },
+        "tieneMaquinaReefer": false,
+        "groupId": null,
+        "deviceToken": null
+      },
+      {
+        "id": "ctr-n07",
+        "codigo": "N-07",
+        "label": "N-07",
+        "rect": {
+          "x": 51.5,
+          "y": 67.7,
+          "w": 42,
+          "h": 15.2
+        },
+        "tieneMaquinaReefer": true,
+        "maquinaRect": {
+          "x": 92.3,
+          "y": 69.5,
+          "w": 1.8,
+          "h": 12
+        },
+        "groupId": "geq-usa-4xl-1797536038166",
+        "deviceToken": "TUNEL|NATIONAL_USA_UNIT111"
+      }
+    ],
+    "createdAt": "2026-12-17T20:10:55.311Z",
+    "updatedAt": "2026-12-17T20:38:29.301Z"
+  }
+]

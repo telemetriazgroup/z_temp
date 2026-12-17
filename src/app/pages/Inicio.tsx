@@ -24,7 +24,7 @@ import type {
   DashboardUserLogin,
 } from '../modules/correo/types';
 import { useAuth } from '../AuthContext';
-import { useT } from '../i18n';
+import { useLocale, useT } from '../i18n';
 import { userIsMonitoreoNavigation, userIsSuperAdmin } from '../modules/usuario';
 import {
   listadoFilterPath,
@@ -83,7 +83,11 @@ function formatDayLabel(day: string): string {
   return `${d}/${m}`;
 }
 
-function formatWhen(iso: string | null | undefined): string {
+function formatWhen(
+  iso: string | null | undefined,
+  intlLocale = 'es-PE',
+  pastSuffix = '· pasado'
+): string {
   if (!iso) return '—';
   try {
     const d = new Date(iso);
@@ -94,21 +98,24 @@ function formatWhen(iso: string | null | undefined): string {
     const dayKey = d.toLocaleDateString('en-CA', {
       timeZone: 'America/Lima',
     });
-    const stamp = d.toLocaleString('es-PE', {
+    const stamp = d.toLocaleString(intlLocale, {
       timeZone: 'America/Lima',
       day: '2-digit',
       month: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
     });
-    return dayKey === todayKey ? stamp : `${stamp} · pasado`;
+    return dayKey === todayKey ? stamp : `${stamp} ${pastSuffix}`;
   } catch {
     return iso;
   }
 }
 
-function formatOfflineDuration(minutos: number | null | undefined): string {
-  if (minutos == null || !Number.isFinite(minutos)) return 'sin dato';
+function formatOfflineDuration(
+  minutos: number | null | undefined,
+  noDataLabel = 'sin dato'
+): string {
+  if (minutos == null || !Number.isFinite(minutos)) return noDataLabel;
   if (minutos < 60) return `${Math.round(minutos)} min`;
   const h = minutos / 60;
   if (h < 48) return `${Math.round(h * 10) / 10} h`;
@@ -166,26 +173,27 @@ function AvgBlock({
   title: string;
   avg: DashboardPeriodAverage;
 }) {
+  const t = useT();
   return (
     <div className="rounded-lg border p-3 space-y-2">
       <div className="text-sm font-medium">{title}</div>
       {avg.samples === 0 ? (
-        <p className="text-xs text-muted-foreground">Sin muestras aún</p>
+        <p className="text-xs text-muted-foreground">{t('inicio.noSamples')}</p>
       ) : (
         <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-          <dt className="text-muted-foreground">Online</dt>
+          <dt className="text-muted-foreground">{t('status.online')}</dt>
           <dd className="text-right tabular-nums font-medium">{avg.online}</dd>
           <dt className="text-muted-foreground">Wait</dt>
           <dd className="text-right tabular-nums">{avg.wait}</dd>
-          <dt className="text-muted-foreground">Offline</dt>
+          <dt className="text-muted-foreground">{t('status.offline')}</dt>
           <dd className="text-right tabular-nums">{avg.offline}</dd>
-          <dt className="text-muted-foreground">En rango</dt>
+          <dt className="text-muted-foreground">{t('inicio.inRange')}</dt>
           <dd className="text-right tabular-nums text-emerald-700">{avg.en_rango}</dd>
-          <dt className="text-muted-foreground">Fuera</dt>
+          <dt className="text-muted-foreground">{t('inicio.outShort')}</dt>
           <dd className="text-right tabular-nums text-red-700">{avg.fuera_rango}</dd>
-          <dt className="text-muted-foreground">% online</dt>
+          <dt className="text-muted-foreground">{t('inicio.pctOnline')}</dt>
           <dd className="text-right tabular-nums">{avg.pct_online}%</dd>
-          <dt className="text-muted-foreground">% en rango</dt>
+          <dt className="text-muted-foreground">{t('inicio.pctInRange')}</dt>
           <dd className="text-right tabular-nums">{avg.pct_en_rango}%</dd>
         </dl>
       )}
@@ -195,8 +203,13 @@ function AvgBlock({
 
 export default function Inicio() {
   const t = useT();
+  const { intlLocale } = useLocale();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const when = useCallback(
+    (iso: string | null | undefined) => formatWhen(iso, intlLocale, t('inicio.pastSuffix')),
+    [intlLocale, t]
+  );
   const { hydrateFromDispositivos } = useDispositivosFleet();
   const esMonitoreo = userIsMonitoreoNavigation(user);
   const esSuper = user?.superUser === true;
@@ -268,7 +281,7 @@ export default function Inicio() {
       });
       await load({ force: true });
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'No se pudo marcar revisión');
+      setError(e instanceof Error ? e.message : t('inicio.markReviewError'));
     } finally {
       setReviewing(null);
     }
@@ -288,7 +301,7 @@ export default function Inicio() {
       setUserDetail(detail);
     } catch (e) {
       setUserDetailError(
-        e instanceof Error ? e.message : 'No se pudo cargar el historial'
+        e instanceof Error ? e.message : t('inicio.loadHistoryError')
       );
     } finally {
       setUserDetailLoading(false);
@@ -301,6 +314,25 @@ export default function Inicio() {
       ...p,
       label: formatDayLabel(p.day),
     })) ?? [];
+
+  const weekTitle = (() => {
+    const ws = data?.weekStatus;
+    if (!ws) return t('inicio.weekStatusTitle');
+    if (!data?.averages?.semana?.samples) return t('inicio.weekNoHistory');
+    if (ws.tendencia === 'up') return t('inicio.weekImproving');
+    if (ws.tendencia === 'down') return t('inicio.weekWatch');
+    if (ws.tendencia === 'stable') return t('inicio.weekStable');
+    return t('inicio.weekStatus');
+  })();
+  const weekDetail = (() => {
+    const ws = data?.weekStatus;
+    if (!ws) return '';
+    if (!data?.averages?.semana?.samples) return t('inicio.weekNoHistoryDetail');
+    return t('inicio.weekAvgDetail', {
+      online: ws.pct_online,
+      inRange: ws.pct_en_rango,
+    });
+  })();
 
   const TrendIcon =
     data?.weekStatus.tendencia === 'up'
@@ -317,19 +349,15 @@ export default function Inicio() {
           <h1 className="text-3xl font-bold">{t('inicio.title')}</h1>
           <p className="text-muted-foreground mt-1">
             {esMonitoreo ? (
-              <>
-                Hola,{' '}
-                <span className="font-medium text-foreground">
-                  {user?.displayName || user?.username}
-                </span>
-                .
-              </>
+              t('inicio.hello', {
+                name: user?.displayName || user?.username || '',
+              })
             ) : (
-              'Resumen operativo de la flota guardada en base.'
+              t('inicio.subtitleFleet')
             )}
             {data?.syncedAt ? (
               <span className="block text-xs mt-1">
-                Sincronizada {formatWhen(data.syncedAt)}
+                {t('inicio.synced', { when: when(data.syncedAt) })}
               </span>
             ) : null}
           </p>
@@ -350,7 +378,7 @@ export default function Inicio() {
               onClick={() => navigate('/catalogo-alarmas')}
             >
               <BookOpen className="h-4 w-4 mr-2" />
-              Catálogo alarmas
+              {t('inicio.alarmCatalog')}
             </Button>
           )}
         </div>
@@ -358,7 +386,7 @@ export default function Inicio() {
 
       {loading && data == null && (
         <div className="flex flex-col items-center justify-center py-16 gap-3 text-muted-foreground text-sm">
-          Preparando el tablero…
+          {t('inicio.preparing')}
         </div>
       )}
 
@@ -367,7 +395,7 @@ export default function Inicio() {
           <AlertCircle className="h-10 w-10 text-destructive" />
           <p className="text-sm text-destructive font-medium">{error}</p>
           <Button variant="outline" onClick={() => void load({ force: true })}>
-            Reintentar
+            {t('inicio.retry')}
           </Button>
         </div>
       )}
@@ -382,7 +410,7 @@ export default function Inicio() {
             <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 flex gap-3 items-start">
               <AlertCircle className="h-5 w-5 text-amber-700 shrink-0 mt-0.5" />
               <div>
-                <div className="font-medium text-amber-900">Links API con falla</div>
+                <div className="font-medium text-amber-900">{t('inicio.apiLinksFail')}</div>
                 <p className="text-sm text-amber-800">{data.links.alert.message}</p>
               </div>
             </div>
@@ -414,7 +442,7 @@ export default function Inicio() {
               onClick={() => navigate(listadoFilterPath({ status: 'OFFLINE' }))}
             />
             <KpiCard
-              label="En rango"
+              label={t('inicio.inRange')}
               value={live.en_rango}
               tone="ok"
               icon={Thermometer}
@@ -426,7 +454,7 @@ export default function Inicio() {
               onClick={() => navigate(listadoFilterPath({ rango: 'en' }))}
             />
             <KpiCard
-              label="Fuera de rango"
+              label={t('inicio.outOfRange')}
               value={live.fuera_rango}
               tone={live.fuera_rango > 0 ? 'bad' : 'ok'}
               icon={ThermometerSnowflake}
@@ -440,7 +468,7 @@ export default function Inicio() {
               <CardHeader className="pb-2">
                 <CardTitle className="text-base flex items-center gap-2">
                   <Link2 className="h-4 w-4" />
-                  Links de telemetría (último estatus + 3 h)
+                  {t('inicio.telemetryLinks')}
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
@@ -464,16 +492,16 @@ export default function Inicio() {
                           </Badge>
                         </div>
                         <div className="text-[11px] text-muted-foreground mt-1">
-                          Check {formatWhen(link.checked_at)}
+                          Check {when(link.checked_at)}
                           {link.latency_ms != null ? ` · ${link.latency_ms} ms` : ''}
                         </div>
                         {!link.ok && (
                           <>
                             <p className="text-xs text-red-700 mt-1 truncate">
-                              {link.error_message || 'Sin respuesta'}
+                              {link.error_message || t('inicio.noResponse')}
                             </p>
                             <p className="text-[11px] text-muted-foreground mt-1">
-                              Último OK {formatWhen(link.last_ok_at)}
+                              {t('inicio.lastOk', { when: when(link.last_ok_at) })}
                               {last
                                 ? ` · ${last.total ?? link.device_count} eq (${last.online ?? '—'} online)`
                                 : ''}
@@ -492,8 +520,7 @@ export default function Inicio() {
                 </div>
                 {(data.links.probes3h?.length ?? 0) > 0 && (
                   <p className="text-[11px] text-muted-foreground">
-                    Trazabilidad: {data.links.probes3h.length} sondas en las últimas 3 h.
-                    Las APIs las consulta el servidor; esta pantalla lee la base.
+                    {t('inicio.probesTrace', { n: data.links.probes3h.length })}
                   </p>
                 )}
               </CardContent>
@@ -504,13 +531,13 @@ export default function Inicio() {
             <CardHeader className="pb-2">
               <CardTitle className="text-base flex items-center gap-2">
                 <TrendIcon className="h-4 w-4" />
-                Estatus de la semana
+                {t('inicio.weekStatusTitle')}
               </CardTitle>
             </CardHeader>
             <CardContent className="flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
               <div>
-                <div className="font-medium">{data.weekStatus.label}</div>
-                <p className="text-sm text-muted-foreground">{data.weekStatus.detalle}</p>
+                <div className="font-medium">{weekTitle}</div>
+                <p className="text-sm text-muted-foreground">{weekDetail}</p>
               </div>
               <div className="flex flex-wrap gap-2">
                 {data.weekStatus.delta_pct_online != null && (
@@ -521,13 +548,14 @@ export default function Inicio() {
                 )}
                 {data.weekStatus.delta_pct_en_rango != null && (
                   <Badge variant="outline">
-                    En rango {data.weekStatus.delta_pct_en_rango > 0 ? '+' : ''}
+                    {t('inicio.inRange')}{' '}
+                    {data.weekStatus.delta_pct_en_rango > 0 ? '+' : ''}
                     {data.weekStatus.delta_pct_en_rango} pp
                   </Badge>
                 )}
                 {data.latestSnapshotAt && (
                   <Badge variant="secondary">
-                    Snapshot {formatWhen(data.latestSnapshotAt)}
+                    Snapshot {when(data.latestSnapshotAt)}
                   </Badge>
                 )}
               </div>
@@ -536,24 +564,24 @@ export default function Inicio() {
 
           <div>
             <h2 className="text-sm font-medium text-muted-foreground mb-2">
-              Promedios históricos
+              {t('inicio.historicalAverages')}
             </h2>
             <div className="grid sm:grid-cols-3 gap-3">
-              <AvgBlock title="Día" avg={data.averages.dia} />
-              <AvgBlock title="Semana" avg={data.averages.semana} />
-              <AvgBlock title="Mes" avg={data.averages.mes} />
+              <AvgBlock title={t('inicio.day')} avg={data.averages.dia} />
+              <AvgBlock title={t('inicio.week')} avg={data.averages.semana} />
+              <AvgBlock title={t('inicio.month')} avg={data.averages.mes} />
             </div>
           </div>
 
           <div className="grid lg:grid-cols-2 gap-4">
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-base">Conexión (promedio diario)</CardTitle>
+                <CardTitle className="text-base">{t('inicio.connectionChart')}</CardTitle>
               </CardHeader>
               <CardContent className="h-64">
                 {chartData.length === 0 ? (
                   <p className="text-sm text-muted-foreground py-12 text-center">
-                    Aún no hay histórico de snapshots.
+                    {t('inicio.noSnapshotHistory')}
                   </p>
                 ) : (
                   <ResponsiveContainer width="100%" height="100%">
@@ -565,7 +593,7 @@ export default function Inicio() {
                       <Legend />
                       <Area type="monotone" dataKey="online" name="Online" stackId="1" stroke="#059669" fill="#6ee7b7" />
                       <Area type="monotone" dataKey="wait" name="Wait" stackId="1" stroke="#d97706" fill="#fcd34d" />
-                      <Area type="monotone" dataKey="offline" name="Offline" stackId="1" stroke="#64748b" fill="#cbd5e1" />
+                      <Area type="monotone" dataKey="offline" name={t('status.offline')} stackId="1" stroke="#64748b" fill="#cbd5e1" />
                     </AreaChart>
                   </ResponsiveContainer>
                 )}
@@ -573,12 +601,12 @@ export default function Inicio() {
             </Card>
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-base">Temperatura (promedio diario)</CardTitle>
+                <CardTitle className="text-base">{t('inicio.temperatureChart')}</CardTitle>
               </CardHeader>
               <CardContent className="h-64">
                 {chartData.length === 0 ? (
                   <p className="text-sm text-muted-foreground py-12 text-center">
-                    Sin datos semanales todavía.
+                    {t('inicio.noWeeklyData')}
                   </p>
                 ) : (
                   <ResponsiveContainer width="100%" height="100%">
@@ -588,8 +616,8 @@ export default function Inicio() {
                       <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
                       <Tooltip />
                       <Legend />
-                      <Bar dataKey="en_rango" name="En rango" fill="#059669" radius={[2, 2, 0, 0]} />
-                      <Bar dataKey="fuera_rango" name="Fuera" fill="#dc2626" radius={[2, 2, 0, 0]} />
+                      <Bar dataKey="en_rango" name={t('inicio.inRange')} fill="#059669" radius={[2, 2, 0, 0]} />
+                      <Bar dataKey="fuera_rango" name={t('inicio.outShort')} fill="#dc2626" radius={[2, 2, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 )}
@@ -599,20 +627,20 @@ export default function Inicio() {
 
           <div>
             <h2 className="text-sm font-medium text-muted-foreground mb-2">
-              Urgente / extractos
+              {t('inicio.urgentExtracts')}
             </h2>
             <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
               <Card>
                 <CardHeader className="pb-2">
                   <CardTitle className="text-sm flex items-center gap-2">
                     <Siren className="h-4 w-4" />
-                    Últimos equipos con alarmas
+                    {t('inicio.lastAlarmedDevices')}
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
                   {data.urgent.alarmas.length === 0 ? (
                     <p className="text-xs text-muted-foreground py-4 text-center">
-                      Sin alarmas pendientes
+                      {t('inicio.noPendingAlarms')}
                     </p>
                   ) : (
                     <ul className="divide-y text-sm">
@@ -625,11 +653,13 @@ export default function Inicio() {
                             {a.descripcionEquipo || a.imei}
                           </Link>
                           <div className="text-xs text-muted-foreground">
-                            {a.alertKind === 'apagado' ? 'Apagado' : 'Fuera de rango'}
+                            {a.alertKind === 'apagado'
+                              ? t('inicio.powerOff')
+                              : t('inicio.outOfRange')}
                             {a.horasFueraRango != null ? ` · ${a.horasFueraRango}h` : ''}
                           </div>
                           <div className="text-[11px] text-muted-foreground">
-                            {formatWhen(a.enviadoAt)}
+                            {when(a.enviadoAt)}
                           </div>
                         </li>
                       ))}
@@ -642,13 +672,13 @@ export default function Inicio() {
                 <CardHeader className="pb-2">
                   <CardTitle className="text-sm flex items-center gap-2">
                     <Mail className="h-4 w-4" />
-                    Últimos correos
+                    {t('inicio.lastEmails')}
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
                   {data.urgent.envios.length === 0 ? (
                     <p className="text-xs text-muted-foreground py-4 text-center">
-                      Sin envíos recientes
+                      {t('inicio.noRecentEmails')}
                     </p>
                   ) : (
                     <ul className="divide-y text-sm">
@@ -661,7 +691,7 @@ export default function Inicio() {
                             {e.subject}
                           </div>
                           <div className="text-[11px] text-muted-foreground mt-0.5">
-                            {formatWhen(e.sentAt)} · {e.umbralHoras}h
+                            {when(e.sentAt)} · {e.umbralHoras}h
                             {!e.success ? ' · error' : ''}
                           </div>
                         </li>
@@ -675,13 +705,13 @@ export default function Inicio() {
                 <CardHeader className="pb-2">
                   <CardTitle className="text-sm flex items-center gap-2">
                     <Radio className="h-4 w-4 text-emerald-600" />
-                    Equipos conectados
+                    {t('inicio.connectedDevices')}
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
                   {data.urgent.conectados.length === 0 ? (
                     <p className="text-xs text-muted-foreground py-4 text-center">
-                      Ningún equipo online
+                      {t('inicio.noDevicesOnline')}
                     </p>
                   ) : (
                     <ul className="divide-y text-sm">
@@ -712,14 +742,14 @@ export default function Inicio() {
                 <CardHeader className="pb-2">
                   <CardTitle className="text-sm flex items-center gap-2">
                     <PackagePlus className="h-4 w-4" />
-                    Más tiempo fuera de línea
+                    {t('inicio.longestOffline')}
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
                   {(data.devices?.longestOffline ?? data.devices?.recentlyRegistered ?? [])
                     .length === 0 ? (
                     <p className="text-xs text-muted-foreground py-4 text-center">
-                      No hay equipos wait/offline
+                      {t('inicio.noWaitOffline')}
                     </p>
                   ) : (
                     <ul className="divide-y text-sm">
@@ -741,10 +771,15 @@ export default function Inicio() {
                           <div className="text-[11px] text-muted-foreground flex flex-wrap gap-x-2">
                             <span className="uppercase">{d.estado_conexion}</span>
                             <span>
-                              {formatOfflineDuration(d.minutos_desde_ultimo_dato)}
+                              {formatOfflineDuration(
+                                d.minutos_desde_ultimo_dato,
+                                t('inicio.noData')
+                              )}
                             </span>
                             <span>
-                              último dato {formatWhen(d.ultima_actualizacion)}
+                              {t('inicio.lastData', {
+                                when: when(d.ultima_actualizacion),
+                              })}
                             </span>
                           </div>
                         </li>
@@ -759,17 +794,16 @@ export default function Inicio() {
                   <CardHeader className="pb-2">
                     <CardTitle className="text-sm flex items-center gap-2">
                       <Users className="h-4 w-4" />
-                      Últimos usuarios conectados
+                      {t('inicio.lastConnectedUsers')}
                     </CardTitle>
                     <p className="text-[11px] text-muted-foreground font-normal pt-1">
-                      Usuarios distintos. Clic para ver historial de accesos y
-                      acciones.
+                      {t('inicio.usersDistinctHint')}
                     </p>
                   </CardHeader>
                   <CardContent>
                     {(data.users?.recentLogins ?? []).length === 0 ? (
                       <p className="text-xs text-muted-foreground py-4 text-center">
-                        Sin logins registrados aún
+                        {t('inicio.noLoginsYet')}
                       </p>
                     ) : (
                       <ul className="divide-y text-sm">
@@ -788,7 +822,7 @@ export default function Inicio() {
                                       variant="secondary"
                                       className="text-[10px] h-5 px-1.5 font-normal"
                                     >
-                                      {u.loginCount} accesos
+                                      {t('inicio.loginsBadge', { n: u.loginCount })}
                                     </Badge>
                                   )}
                                 </div>
@@ -799,7 +833,7 @@ export default function Inicio() {
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
                                 <span className="text-[11px] text-muted-foreground">
-                                  {formatWhen(u.logged_in_at)}
+                                  {when(u.logged_in_at)}
                                 </span>
                                 <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
                               </div>
@@ -817,17 +851,16 @@ export default function Inicio() {
                   <CardHeader className="pb-2">
                     <CardTitle className="text-sm flex items-center gap-2">
                       <PackagePlus className="h-4 w-4 text-amber-700" />
-                      Revisión rápida — equipos nuevos
+                      {t('inicio.quickReviewNew')}
                     </CardTitle>
                     <p className="text-[11px] text-muted-foreground font-normal pt-1">
-                      Solo IMEI/código que aún no estaban registrados en la flota
-                      (primer avistamiento tras el registro de últimos estados).
+                      {t('inicio.quickReviewHint')}
                     </p>
                   </CardHeader>
                   <CardContent>
                     {(data.devices?.pendingReview ?? []).length === 0 ? (
                       <p className="text-xs text-muted-foreground py-4 text-center">
-                        No hay equipos nuevos pendientes
+                        {t('inicio.noNewPending')}
                       </p>
                     ) : (
                       <ul className="divide-y text-sm">
@@ -840,7 +873,11 @@ export default function Inicio() {
                               {d.imei}
                             </Link>
                             <div className="text-[11px] text-muted-foreground">
-                              {d.codigo ?? '—'} · 1ª vez {formatWhen(d.first_seen_at)} ·{' '}
+                              {d.codigo ?? '—'} ·{' '}
+                              {t('inicio.firstSeen', {
+                                when: when(d.first_seen_at),
+                              })}{' '}
+                              ·{' '}
                               {d.first_estado_conexion ?? d.last_estado_conexion ?? '—'}
                             </div>
                             <div className="flex flex-wrap gap-2">
@@ -860,7 +897,7 @@ export default function Inicio() {
                                   }
                                 >
                                   <History className="h-3 w-3 mr-1" />
-                                  Últimas 3 h
+                                  {t('inicio.last3h')}
                                 </Button>
                               )}
                               <Button
@@ -871,7 +908,7 @@ export default function Inicio() {
                                 onClick={() => void markReviewed(d.rowKey, 'revisado')}
                               >
                                 <Check className="h-3 w-3 mr-1" />
-                                Revisado
+                                {t('inicio.reviewed')}
                               </Button>
                               <Button
                                 size="sm"
@@ -880,7 +917,7 @@ export default function Inicio() {
                                 disabled={reviewing === d.rowKey}
                                 onClick={() => void markReviewed(d.rowKey, 'ignorado')}
                               >
-                                Ignorar
+                                {t('inicio.ignore')}
                               </Button>
                             </div>
                           </li>
@@ -909,12 +946,12 @@ export default function Inicio() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <History className="h-4 w-4" />
-              Historial de {userDetailTarget?.username}
+              {t('inicio.historyOf', { username: userDetailTarget?.username ?? '' })}
             </DialogTitle>
             <DialogDescription>
-              Línea de tiempo de accesos y acciones realizadas
+              {t('inicio.historyTimeline')}
               {userDetail
-                ? ` · ${userDetail.loginCount} login(s) registrados`
+                ? ` · ${t('inicio.loginsRegistered', { n: userDetail.loginCount })}`
                 : ''}
             </DialogDescription>
           </DialogHeader>
@@ -923,7 +960,7 @@ export default function Inicio() {
             {userDetailLoading && (
               <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
                 <RefreshCw className="h-4 w-4 animate-spin" />
-                Cargando historial…
+                {t('inicio.loadingHistory')}
               </div>
             )}
             {userDetailError && (
@@ -935,7 +972,7 @@ export default function Inicio() {
               !userDetailError &&
               (userDetail?.timeline?.length ?? 0) === 0 && (
                 <p className="text-sm text-muted-foreground py-8 text-center">
-                  Sin eventos registrados para este usuario
+                  {t('inicio.noEventsForUser')}
                 </p>
               )}
             {!userDetailLoading &&
@@ -961,14 +998,14 @@ export default function Inicio() {
                           {item.kind === 'login' ? (
                             <span className="inline-flex items-center gap-1">
                               <LogIn className="h-3 w-3" />
-                              Acceso
+                              {t('inicio.access')}
                             </span>
                           ) : (
                             item.action
                           )}
                         </Badge>
                         <span className="text-[11px] text-muted-foreground">
-                          {formatWhen(item.at)}
+                          {when(item.at)}
                         </span>
                       </div>
                       <p className="text-sm mt-1 leading-snug">
@@ -976,7 +1013,7 @@ export default function Inicio() {
                       </p>
                       {item.module && item.kind === 'action' && (
                         <p className="text-[11px] text-muted-foreground mt-0.5">
-                          Módulo: {item.module}
+                          {t('inicio.moduleLabel', { module: item.module })}
                           {item.targetId ? ` · ${item.targetId}` : ''}
                         </p>
                       )}

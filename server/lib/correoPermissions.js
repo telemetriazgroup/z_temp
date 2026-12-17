@@ -42,8 +42,10 @@ export function normalizarWhatsappNumeros(lista) {
     const nombre = String(item?.nombre ?? '').trim();
     const telefono = normalizarTelefono(item?.telefono);
     if (!nombre) throw new Error('Cada número de WhatsApp necesita un nombre');
-    if (telefono.length < 11) {
-      throw new Error('El número de WhatsApp debe incluir el prefijo 51 y 9 dígitos');
+    if (telefono.length < 10 || telefono.length > 15) {
+      throw new Error(
+        'El número de WhatsApp debe incluir código de país (ej. 51987654321 o 15551234567)'
+      );
     }
     if (vistos.has(telefono)) continue;
     vistos.add(telefono);

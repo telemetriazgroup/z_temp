@@ -105,6 +105,11 @@ export interface User {
    */
   puedeIncidentes?: boolean;
   /**
+   * Listado de flota agrupado por grupos de equipos (Administración).
+   * El admin lo activa y se hereda a los usuarios que crea.
+   */
+  verListadoPorGrupos?: boolean;
+  /**
    * Fecha de inicio de acceso a datos por IMEI (YYYY-MM-DD o ISO).
    * Si falta, se asume la fecha de asignación. Superadmin sin restricción.
    */
@@ -126,6 +131,8 @@ export interface User {
   zonaHoraria?: 'GMT-4' | 'GMT-5' | string;
   /** Unidad de temperatura en tablas/listados. Default °C. */
   temperaturaUnidad?: 'C' | 'F';
+  /** Idioma de UI y de alertas (correo / WhatsApp). Default es. */
+  idioma?: 'es' | 'en';
   /** URL opcional de avatar; si falta se usan iniciales. */
   avatarUrl?: string;
   /** Datos personales opcionales */
@@ -189,6 +196,40 @@ export interface GrupoEquipo {
   /** IMEIs de equipos en el grupo. */
   imeis: string[];
   createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** Rectángulo en % (0–100) sobre el plano del proyecto. */
+export interface PlanoRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Contenedor / zona del plano con máquina reefer opcional. */
+export interface ProyectoContenedor {
+  id: string;
+  codigo: string;
+  label?: string;
+  rect: PlanoRect;
+  tieneMaquinaReefer: boolean;
+  maquinaRect?: PlanoRect;
+  groupId?: string | null;
+  /** Token CODIGO|IMEI o IMEI de telemetría. */
+  deviceToken?: string | null;
+}
+
+/** Proyecto: plano referencial + contenedores + IMEI por zona. */
+export interface Proyecto {
+  id: string;
+  nombre: string;
+  descripcion?: string;
+  planoUrl: string;
+  ownerUsername: string;
+  groupIds: string[];
+  contenedores: ProyectoContenedor[];
   createdAt?: string;
   updatedAt?: string;
 }

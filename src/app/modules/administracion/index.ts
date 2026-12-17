@@ -11,3 +11,8 @@ export {
   imeisFromGroupIds,
   effectiveDeviceAccessForUser,
 } from './gruposEquiposCache';
+export {
+  bucketDevicesByGroups,
+  averageTemps,
+  type ListadoGrupoBucket,
+} from './listadoGrupos';

@@ -22,6 +22,9 @@ import {
   formatDateTimeInTz,
   resolveDisplayTimeZone,
 } from '../lib/telemetryTimezone';
+import { useT } from '../i18n';
+import { useAuth } from '../AuthContext';
+import { normalizeTemperaturaUnidad } from '../lib/temperatureUnit';
 
 interface Props {
   dispositivo: DispositivoUltimoEstado;
@@ -54,6 +57,9 @@ export function EquipoDetalleIffLayout({
   recargaLecturas = 0,
   onRegularizado,
 }: Props) {
+  const t = useT();
+  const { user } = useAuth();
+  const tempUnidad = normalizeTemperaturaUnidad(user?.temperaturaUnidad);
   const ud = dispositivo.ultimo_dato;
   const powerOn = dispositivo.power_state_texto === 'on';
   const [commandLogKey, setCommandLogKey] = useState(0);
@@ -89,15 +95,15 @@ export function EquipoDetalleIffLayout({
                 )}
               >
                 {dispositivo.estado_conexion === 'online'
-                  ? 'En línea'
+                  ? t('equipo.online')
                   : dispositivo.estado_conexion.toUpperCase()}
               </Badge>
               <Badge className={powerOn ? 'bg-emerald-600' : 'bg-slate-500'}>
                 <Power className="h-3 w-3 mr-1" />
-                Equipo {powerOn ? 'ON' : 'OFF'}
+                {powerOn ? t('equipo.equipmentOn') : t('equipo.equipmentOff')}
               </Badge>
               {dispositivo.en_defrost === true && (
-                <Badge variant="secondary">Defrost activo</Badge>
+                <Badge variant="secondary">{t('equipo.defrostActive')}</Badge>
               )}
               <MarcaRegularizacion at={dispositivo.regularizacion?.at} />
               <RegularizacionEquipo
@@ -107,20 +113,26 @@ export function EquipoDetalleIffLayout({
               {tieneUbicacion && onMapa && (
                 <Button variant="ghost" size="sm" className="h-7 px-2" onClick={onMapa}>
                   <MapPin className="h-4 w-4 mr-1" />
-                  Mapa
+                  {t('equipo.map')}
                 </Button>
               )}
             </div>
             <p className="text-sm text-muted-foreground mt-2">
-              Última actualización:{' '}
-              {dispositivo.ultima_actualizacion
-                ? formatDateTimeInTz(
-                    dispositivo.ultima_actualizacion,
-                    resolveDisplayTimeZone(dispositivo.zona_horaria).iana
-                  )
-                : '—'}
+              {t('equipo.lastUpdate', {
+                when: dispositivo.ultima_actualizacion
+                  ? formatDateTimeInTz(
+                      dispositivo.ultima_actualizacion,
+                      resolveDisplayTimeZone(dispositivo.zona_horaria).iana
+                    )
+                  : '—',
+              })}
               {dispositivo.minutos_desde_ultimo_dato != null && (
-                <> · hace {dispositivo.minutos_desde_ultimo_dato} min</>
+                <>
+                  {' '}
+                  {t('equipo.agoMin', {
+                    n: dispositivo.minutos_desde_ultimo_dato,
+                  })}
+                </>
               )}
             </p>
             {refreshMensaje != null && (
@@ -129,18 +141,25 @@ export function EquipoDetalleIffLayout({
           </div>
           <div className="flex gap-2 text-sm">
             <span className="inline-flex items-center rounded-lg border px-3 py-2 bg-primary/5 text-primary font-medium">
-              Operación
+              {t('equipo.operation')}
             </span>
             <span className="inline-flex items-center rounded-lg border px-3 py-2 text-muted-foreground">
-              Monitoreo y análisis
+              {t('equipo.monitoringAnalysis')}
             </span>
           </div>
         </div>
       </div>
 
-      <EquipoEstatusCards dispositivo={dispositivo} />
+      <EquipoEstatusCards
+        dispositivo={dispositivo}
+        temperaturaUnidad={tempUnidad}
+      />
 
-      <EquipoReeferDetallePanel key={dispositivo.imei} dispositivo={dispositivo} />
+      <EquipoReeferDetallePanel
+        key={dispositivo.imei}
+        dispositivo={dispositivo}
+        temperaturaUnidad={tempUnidad}
+      />
 
       <DeviceAlarmasPanel ultimoDato={ud} compact />
 
@@ -149,11 +168,9 @@ export function EquipoDetalleIffLayout({
           <div className="rounded-lg border border-dashed bg-muted/30 px-4 py-3 flex items-start gap-3">
             <Settings2 className="h-5 w-5 text-primary shrink-0 mt-0.5" />
             <div>
-              <p className="text-sm font-medium">Control de temperaturas</p>
+              <p className="text-sm font-medium">{t('equipo.controlTemp')}</p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Comandos remotos (setpoint, defrost, stop plan) vía{' '}
-                <code className="text-[10px]">comando_control_tunel</code>. Cada
-                acción queda registrada con la cuenta ejecutora.
+                {t('equipo.controlTempHint')}
               </p>
             </div>
           </div>

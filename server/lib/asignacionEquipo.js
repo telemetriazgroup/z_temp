@@ -56,3 +56,50 @@ export function dispositivoPermitido(dispositivo, allowed, duplicados) {
   }
   return false;
 }
+
+/**
+ * ¿El token a asignar está dentro de la flota del actor?
+ * Acepta equivalencia IMEI pelado ↔ CODIGO|IMEI (misma unidad, distinta forma).
+ */
+export function tokenCubiertoPorFlota(allowedTokens, assignToken) {
+  const t = String(assignToken || '').trim();
+  if (!t) return false;
+  const allowed = (allowedTokens || [])
+    .map((x) => String(x || '').trim())
+    .filter(Boolean);
+  if (allowed.includes(t)) return true;
+  const tUp = t.toUpperCase();
+  if (allowed.some((a) => a.toUpperCase() === tUp)) return true;
+
+  if (t.includes('|')) {
+    const imei = t.slice(t.indexOf('|') + 1);
+    return allowed.some((a) => !a.includes('|') && a === imei);
+  }
+  return allowed.some((a) => {
+    if (!a.includes('|')) return false;
+    return a.slice(a.indexOf('|') + 1) === t;
+  });
+}
+
+/** Prefiere el token ya guardado en la flota del actor cuando solo cambia la forma. */
+export function canonicalizarTokenFlota(allowedTokens, assignToken) {
+  const t = String(assignToken || '').trim();
+  if (!t) return t;
+  const allowed = (allowedTokens || [])
+    .map((x) => String(x || '').trim())
+    .filter(Boolean);
+  if (allowed.includes(t)) return t;
+  const tUp = t.toUpperCase();
+  const exactCi = allowed.find((a) => a.toUpperCase() === tUp);
+  if (exactCi) return exactCi;
+  if (t.includes('|')) {
+    const imei = t.slice(t.indexOf('|') + 1);
+    const bare = allowed.find((a) => !a.includes('|') && a === imei);
+    if (bare) return bare;
+    return t;
+  }
+  const compound = allowed.find(
+    (a) => a.includes('|') && a.slice(a.indexOf('|') + 1) === t
+  );
+  return compound || t;
+}

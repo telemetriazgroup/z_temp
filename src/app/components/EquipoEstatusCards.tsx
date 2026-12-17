@@ -1,9 +1,13 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import type { DispositivoUltimoEstado } from '../types';
+import { buildReeferEstatusCards } from '../lib/iffReeferTelemetria';
+import { reeferTelemetriaLabelsFromT } from '../lib/reeferTelemetriaLabels';
 import {
-  buildReeferEstatusCards,
-  IFF_NO_MADURADOR_NOTA,
-} from '../lib/iffReeferTelemetria';
+  normalizeTemperaturaUnidad,
+  type TemperaturaUnidad,
+} from '../lib/temperatureUnit';
+import { useAuth } from '../AuthContext';
+import { useT } from '../i18n';
 import { cn } from './ui/utils';
 import {
   Thermometer,
@@ -51,18 +55,33 @@ const ACCENT_BY_ID: Record<string, string> = {
 
 interface Props {
   dispositivo: DispositivoUltimoEstado;
+  temperaturaUnidad?: TemperaturaUnidad;
 }
 
-export function EquipoEstatusCards({ dispositivo }: Props) {
-  const cards = buildReeferEstatusCards(dispositivo);
+export function EquipoEstatusCards({
+  dispositivo,
+  temperaturaUnidad,
+}: Props) {
+  const t = useT();
+  const { user } = useAuth();
+  const unit = normalizeTemperaturaUnidad(
+    temperaturaUnidad ?? user?.temperaturaUnidad
+  );
+  const labels = useMemo(() => reeferTelemetriaLabelsFromT(t), [t]);
+  const cards = useMemo(
+    () => buildReeferEstatusCards(dispositivo, unit, labels),
+    [dispositivo, unit, labels]
+  );
 
   return (
     <section className="space-y-3">
       <div>
         <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-          Estatus reefer
+          {t('equipo.reeferStatus')}
         </h2>
-        <p className="text-xs text-muted-foreground mt-1">{IFF_NO_MADURADOR_NOTA}</p>
+        <p className="text-xs text-muted-foreground mt-1">
+          {t('equipo.noRipenerNote')}
+        </p>
       </div>
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6 gap-3">
         {cards.map((c) => {

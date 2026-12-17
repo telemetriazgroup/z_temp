@@ -34,6 +34,7 @@ import {
 import { Badge } from '../components/ui/badge';
 import { AlarmCatalogDetailPanel } from '../components/AlarmCatalogDetailPanel';
 import { BookOpen, Plus, Pencil, Trash2, Search } from 'lucide-react';
+import { useLocale, useT } from '../i18n';
 
 const emptyForm = {
   code: '',
@@ -63,7 +64,25 @@ function entryToForm(e: AlarmCatalogEntry) {
   };
 }
 
+function displayUserMessage(e: AlarmCatalogEntry, locale: string): string {
+  if (locale === 'en') {
+    const en = e.titleEn?.trim();
+    if (en) return en;
+  }
+  return e.mensajeUsuario || e.titleEs;
+}
+
+function displayTechTitle(e: AlarmCatalogEntry, locale: string): string {
+  if (locale === 'en') {
+    const en = e.titleEn?.trim();
+    if (en) return en;
+  }
+  return e.titleEs;
+}
+
 export default function CatalogoAlarmas() {
+  const t = useT();
+  const { locale } = useLocale();
   const { user } = useAuth();
   const [entries, setEntries] = useState<AlarmCatalogEntry[]>([]);
   const [search, setSearch] = useState('');
@@ -118,19 +137,19 @@ export default function CatalogoAlarmas() {
     setError(null);
     const code = Number(form.code);
     if (!Number.isInteger(code) || code < 0) {
-      setError('El código debe ser un entero ≥ 0');
+      setError(t('catalogoAlarmas.codeRequired'));
       return;
     }
     if (!form.mensajeUsuario.trim()) {
-      setError('El mensaje al usuario es obligatorio');
+      setError(t('catalogoAlarmas.messageRequired'));
       return;
     }
     if (!form.titleEs.trim()) {
-      setError('El título técnico (ES) es obligatorio');
+      setError(t('catalogoAlarmas.titleEsRequired'));
       return;
     }
     if (!form.model.trim()) {
-      setError('El modelo es obligatorio');
+      setError(t('catalogoAlarmas.modelRequired'));
       return;
     }
 
@@ -156,13 +175,19 @@ export default function CatalogoAlarmas() {
       setDialogOpen(false);
       reload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Error al guardar');
+      setError(e instanceof Error ? e.message : t('catalogoAlarmas.saveError'));
     }
   };
 
   const handleDelete = (e: AlarmCatalogEntry) => {
-    const label = e.mensajeUsuario || e.titleEs;
-    if (!window.confirm(`¿Eliminar alarma «${label}» (código ${e.code})?`)) return;
+    const label = displayUserMessage(e, locale);
+    if (
+      !window.confirm(
+        t('catalogoAlarmas.deleteConfirm', { name: label, code: e.code })
+      )
+    ) {
+      return;
+    }
     deleteAlarmCatalogEntry(e.id);
     reload();
     if (detailEntry?.id === e.id) setDetailEntry(null);
@@ -174,30 +199,28 @@ export default function CatalogoAlarmas() {
         <div>
           <h1 className="text-3xl font-bold flex items-center gap-2">
             <BookOpen className="h-8 w-8" />
-            Catálogo de alarmas
+            {t('catalogoAlarmas.title')}
           </h1>
           <p className="text-gray-500 mt-1">
             {canManage
-              ? 'Gestión del catálogo MP4000. Edite el mensaje al usuario (texto simple) y la ficha técnica completa.'
-              : 'Consulta de alarmas: mensaje resumido por código. El detalle técnico es solo para administradores.'}{' '}
-            Se relaciona con{' '}
-            <code className="text-xs bg-muted px-1 rounded">numero_alarma</code> de cada
-            dispositivo.
+              ? t('catalogoAlarmas.subtitleManage')
+              : t('catalogoAlarmas.subtitleView')}{' '}
+            {t('catalogoAlarmas.relatedCode')}
           </p>
         </div>
         {canManage && (
           <Button onClick={openCreate}>
             <Plus className="h-4 w-4 mr-2" />
-            Nueva alarma
+            {t('catalogoAlarmas.newAlarm')}
           </Button>
         )}
       </div>
 
       <Card>
         <CardHeader>
-          <CardTitle>Alarmas registradas</CardTitle>
+          <CardTitle>{t('catalogoAlarmas.registered')}</CardTitle>
           <CardDescription>
-            {entries.length} entradas en base local (localStorage).
+            {t('catalogoAlarmas.entriesCount', { count: entries.length })}
           </CardDescription>
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
             <div className="relative flex-1">
@@ -206,8 +229,8 @@ export default function CatalogoAlarmas() {
                 className="pl-9"
                 placeholder={
                   canManage
-                    ? 'Buscar por código, mensaje, título o modelo…'
-                    : 'Buscar por código o mensaje…'
+                    ? t('catalogoAlarmas.searchManage')
+                    : t('catalogoAlarmas.searchView')
                 }
                 value={search}
                 onChange={(ev) => setSearch(ev.target.value)}
@@ -219,7 +242,7 @@ export default function CatalogoAlarmas() {
                   checked={showArchived}
                   onCheckedChange={(c) => setShowArchived(c === true)}
                 />
-                Incluir archivadas
+                {t('catalogoAlarmas.includeArchived')}
               </label>
             )}
           </div>
@@ -228,12 +251,14 @@ export default function CatalogoAlarmas() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Código</TableHead>
-                {canManage && <TableHead>Modelo</TableHead>}
-                <TableHead>Mensaje al usuario</TableHead>
-                {canManage && <TableHead>Título técnico</TableHead>}
-                {canManage && <TableHead>Estado</TableHead>}
-                {canManage && <TableHead className="text-right">Acciones</TableHead>}
+                <TableHead>{t('catalogoAlarmas.colCode')}</TableHead>
+                {canManage && <TableHead>{t('catalogoAlarmas.colModel')}</TableHead>}
+                <TableHead>{t('catalogoAlarmas.colUserMessage')}</TableHead>
+                {canManage && <TableHead>{t('catalogoAlarmas.colTechTitle')}</TableHead>}
+                {canManage && <TableHead>{t('catalogoAlarmas.colStatus')}</TableHead>}
+                {canManage && (
+                  <TableHead className="text-right">{t('common.actions')}</TableHead>
+                )}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -246,19 +271,19 @@ export default function CatalogoAlarmas() {
                   <TableCell className="font-mono">{e.code}</TableCell>
                   {canManage && <TableCell>{e.model}</TableCell>}
                   <TableCell className="max-w-md truncate font-medium">
-                    {e.mensajeUsuario || e.titleEs}
+                    {displayUserMessage(e, locale)}
                   </TableCell>
                   {canManage && (
                     <TableCell className="max-w-xs truncate text-muted-foreground text-sm">
-                      {e.titleEs}
+                      {displayTechTitle(e, locale)}
                     </TableCell>
                   )}
                   {canManage && (
                     <TableCell>
                       {e.archived ? (
-                        <Badge variant="secondary">Archivada</Badge>
+                        <Badge variant="secondary">{t('catalogoAlarmas.archived')}</Badge>
                       ) : (
-                        <Badge>Activa</Badge>
+                        <Badge>{t('catalogoAlarmas.active')}</Badge>
                       )}
                     </TableCell>
                   )}
@@ -304,16 +329,17 @@ export default function CatalogoAlarmas() {
         <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
           <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>{editingId ? 'Editar alarma' : 'Nueva alarma'}</DialogTitle>
-              <DialogDescription>
-                El mensaje al usuario es lo que ve el operador. Manténgalo corto y
-                claro. El resto es ficha técnica para admin/superadmin.
-              </DialogDescription>
+              <DialogTitle>
+                {editingId
+                  ? t('catalogoAlarmas.editAlarm')
+                  : t('catalogoAlarmas.newAlarm')}
+              </DialogTitle>
+              <DialogDescription>{t('catalogoAlarmas.dialogHint')}</DialogDescription>
             </DialogHeader>
             <div className="grid gap-4 py-2">
               <div className="grid grid-cols-2 gap-4">
                 <div className="grid gap-2">
-                  <Label>Código</Label>
+                  <Label>{t('catalogoAlarmas.colCode')}</Label>
                   <Input
                     type="number"
                     value={form.code}
@@ -321,7 +347,7 @@ export default function CatalogoAlarmas() {
                   />
                 </div>
                 <div className="grid gap-2">
-                  <Label>Modelo</Label>
+                  <Label>{t('catalogoAlarmas.colModel')}</Label>
                   <Input
                     value={form.model}
                     onChange={(ev) => setForm((f) => ({ ...f, model: ev.target.value }))}
@@ -329,36 +355,36 @@ export default function CatalogoAlarmas() {
                 </div>
               </div>
               <div className="grid gap-2 rounded-md border border-amber-200 bg-amber-50/60 p-3">
-                <Label className="text-amber-950">Mensaje al usuario (obligatorio)</Label>
+                <Label className="text-amber-950">
+                  {t('catalogoAlarmas.userMessageRequired')}
+                </Label>
                 <Textarea
                   rows={2}
-                  placeholder="Ej. Sensor de suministro desconectado. Revisar cableado."
                   value={form.mensajeUsuario}
                   onChange={(ev) =>
                     setForm((f) => ({ ...f, mensajeUsuario: ev.target.value }))
                   }
                 />
                 <p className="text-xs text-amber-900/80">
-                  Texto simple y resumido: es lo único que ve el usuario estándar en
-                  listado, detalle y catálogo.
+                  {t('catalogoAlarmas.userMessageHint')}
                 </p>
               </div>
               <div className="grid gap-2">
-                <Label>Título técnico (ES)</Label>
+                <Label>{t('catalogoAlarmas.titleEs')}</Label>
                 <Input
                   value={form.titleEs}
                   onChange={(ev) => setForm((f) => ({ ...f, titleEs: ev.target.value }))}
                 />
               </div>
               <div className="grid gap-2">
-                <Label>Título técnico (EN)</Label>
+                <Label>{t('catalogoAlarmas.titleEn')}</Label>
                 <Input
                   value={form.titleEn}
                   onChange={(ev) => setForm((f) => ({ ...f, titleEn: ev.target.value }))}
                 />
               </div>
               <div className="grid gap-2">
-                <Label>Descripción (ES)</Label>
+                <Label>{t('catalogoAlarmas.descriptionEs')}</Label>
                 <Textarea
                   rows={4}
                   value={form.descriptionEs}
@@ -368,7 +394,7 @@ export default function CatalogoAlarmas() {
                 />
               </div>
               <div className="grid gap-2">
-                <Label>Descripción (EN)</Label>
+                <Label>{t('catalogoAlarmas.descriptionEn')}</Label>
                 <Textarea
                   rows={3}
                   value={form.descriptionEn}
@@ -378,7 +404,7 @@ export default function CatalogoAlarmas() {
                 />
               </div>
               <div className="grid gap-2">
-                <Label>Acción correctiva (ES)</Label>
+                <Label>{t('catalogoAlarmas.correctiveEs')}</Label>
                 <Textarea
                   rows={4}
                   value={form.correctiveActionEs}
@@ -388,7 +414,7 @@ export default function CatalogoAlarmas() {
                 />
               </div>
               <div className="grid gap-2">
-                <Label>Acción correctiva (EN)</Label>
+                <Label>{t('catalogoAlarmas.correctiveEn')}</Label>
                 <Textarea
                   rows={3}
                   value={form.correctiveActionEn}
@@ -404,15 +430,15 @@ export default function CatalogoAlarmas() {
                     setForm((f) => ({ ...f, archived: c === true }))
                   }
                 />
-                <span className="text-sm">Archivada (no se muestra por defecto)</span>
+                <span className="text-sm">{t('catalogoAlarmas.archivedCheckbox')}</span>
               </label>
               {error && <p className="text-sm text-red-600">{error}</p>}
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setDialogOpen(false)}>
-                Cancelar
+                {t('common.cancel')}
               </Button>
-              <Button onClick={submit}>Guardar</Button>
+              <Button onClick={submit}>{t('common.save')}</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

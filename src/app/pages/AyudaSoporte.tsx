@@ -43,7 +43,7 @@ import {
   Loader2,
   Info,
 } from 'lucide-react';
-import { useT } from '../i18n';
+import { useLocale, useT } from '../i18n';
 
 function telHref(phone: string): string {
   return `tel:${phone.replace(/[^\d+]/g, '')}`;
@@ -58,18 +58,19 @@ function waHref(phone: string): string {
   return `https://wa.me/${digits}`;
 }
 
-function openUrl(url: string) {
-  const u = url.trim();
-  if (!u) {
-    toast.message('Este recurso aún no tiene enlace configurado');
-    return;
-  }
-  window.open(u.startsWith('http') ? u : `https://${u}`, '_blank', 'noopener,noreferrer');
-}
-
 export default function AyudaSoporte() {
   const t = useT();
+  const { locale } = useLocale();
   const { user } = useAuth();
+
+  const openUrl = (url: string) => {
+    const u = url.trim();
+    if (!u) {
+      toast.message(t('ayuda.noLink'));
+      return;
+    }
+    window.open(u.startsWith('http') ? u : `https://${u}`, '_blank', 'noopener,noreferrer');
+  };
   const canEdit = userIsSuperAdmin(user);
   const manualRole = useMemo(
     () =>
@@ -93,11 +94,11 @@ export default function AyudaSoporte() {
       setContent(data);
       setDraft(null);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Error al cargar ayuda');
+      toast.error(e instanceof Error ? e.message : t('ayuda.loadError'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void load();
@@ -118,9 +119,9 @@ export default function AyudaSoporte() {
       const saved = await saveAyudaSoporte(draft, user.username);
       setContent(saved);
       setDraft(null);
-      toast.success('Ayuda y Soporte actualizado');
+      toast.success(t('ayuda.saved'));
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Error al guardar');
+      toast.error(e instanceof Error ? e.message : t('ayuda.saveError'));
     } finally {
       setSaving(false);
     }
@@ -195,7 +196,7 @@ export default function AyudaSoporte() {
     return (
       <div className="flex items-center justify-center py-24 text-muted-foreground gap-2">
         <Loader2 className="h-5 w-5 animate-spin" />
-        Cargando ayuda…
+        {t('ayuda.loading')}
       </div>
     );
   }
@@ -205,14 +206,14 @@ export default function AyudaSoporte() {
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold">{t('ayuda.title')}</h1>
-          <p className="text-muted-foreground mt-1">
-            Centro de ayuda, manual por tipo de usuario, contacto y recursos
-          </p>
+          <p className="text-muted-foreground mt-1">{t('ayuda.subtitle')}</p>
           {content.updatedAt && (
             <p className="text-xs text-muted-foreground mt-1">
-              Última edición:{' '}
-              {new Date(content.updatedAt).toLocaleString('es-PE')}
-              {content.updatedBy ? ` · ${content.updatedBy}` : ''}
+              {t('ayuda.lastEdited', {
+                when: `${new Date(content.updatedAt).toLocaleString(
+                  locale === 'en' ? 'en-US' : 'es-PE'
+                )}${content.updatedBy ? ` · ${content.updatedBy}` : ''}`,
+              })}
             </p>
           )}
         </div>
@@ -221,13 +222,13 @@ export default function AyudaSoporte() {
             {!editing ? (
               <Button onClick={startEdit}>
                 <Pencil className="h-4 w-4 mr-2" />
-                Editar contenido
+                {t('ayuda.editContent')}
               </Button>
             ) : (
               <>
                 <Button variant="outline" onClick={cancelEdit} disabled={saving}>
                   <X className="h-4 w-4 mr-2" />
-                  Cancelar
+                  {t('common.cancel')}
                 </Button>
                 <Button onClick={() => void handleSave()} disabled={saving}>
                   {saving ? (
@@ -235,7 +236,7 @@ export default function AyudaSoporte() {
                   ) : (
                     <Save className="h-4 w-4 mr-2" />
                   )}
-                  Guardar
+                  {t('common.save')}
                 </Button>
               </>
             )}
@@ -245,7 +246,7 @@ export default function AyudaSoporte() {
 
       {editing && (
         <Badge variant="secondary" className="text-xs">
-          Modo edición (solo superadmin)
+          {t('ayuda.editMode')}
         </Badge>
       )}
 
@@ -253,17 +254,13 @@ export default function AyudaSoporte() {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <FileText className="h-5 w-5 text-sky-600" />
-            Manual ilustrado
+            {t('ayuda.illustratedTitle')}
           </CardTitle>
-          <CardDescription>
-            Capturas de la plataforma real. El recuadro marca la zona: inicio, listado,
-            detalle, informes, alarmas, crear un usuario, asignarle equipos y correo.
-            Se puede descargar en PDF.
-          </CardDescription>
+          <CardDescription>{t('ayuda.illustratedDesc')}</CardDescription>
         </CardHeader>
         <CardContent>
           <Button asChild>
-            <Link to="/manual">Abrir el manual</Link>
+            <Link to="/manual">{t('ayuda.openManual')}</Link>
           </Button>
         </CardContent>
       </Card>
@@ -279,21 +276,21 @@ export default function AyudaSoporte() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <Phone className="h-5 w-5 text-blue-600" />
-              Teléfono
+              {t('ayuda.phone')}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
             {editing ? (
               <>
                 <div className="space-y-1">
-                  <Label className="text-xs">Etiqueta</Label>
+                  <Label className="text-xs">{t('ayuda.label')}</Label>
                   <Input
                     value={view.contacto.telefonoLabel}
                     onChange={(e) => updateContacto({ telefonoLabel: e.target.value })}
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs">Número</Label>
+                  <Label className="text-xs">{t('ayuda.number')}</Label>
                   <Input
                     value={view.contacto.telefono}
                     onChange={(e) => updateContacto({ telefono: e.target.value })}
@@ -305,7 +302,7 @@ export default function AyudaSoporte() {
                 <p className="text-sm text-muted-foreground">{view.contacto.telefonoLabel}</p>
                 <p className="font-medium">{view.contacto.telefono}</p>
                 <Button className="w-full" variant="outline" asChild>
-                  <a href={telHref(view.contacto.telefono)}>Llamar ahora</a>
+                  <a href={telHref(view.contacto.telefono)}>{t('ayuda.callNow')}</a>
                 </Button>
               </>
             )}
@@ -316,21 +313,21 @@ export default function AyudaSoporte() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <Mail className="h-5 w-5 text-blue-600" />
-              Email
+              {t('ayuda.email')}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
             {editing ? (
               <>
                 <div className="space-y-1">
-                  <Label className="text-xs">Etiqueta</Label>
+                  <Label className="text-xs">{t('ayuda.label')}</Label>
                   <Input
                     value={view.contacto.emailLabel}
                     onChange={(e) => updateContacto({ emailLabel: e.target.value })}
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs">Correo</Label>
+                  <Label className="text-xs">{t('ayuda.email')}</Label>
                   <Input
                     type="email"
                     value={view.contacto.email}
@@ -343,7 +340,7 @@ export default function AyudaSoporte() {
                 <p className="text-sm text-muted-foreground">{view.contacto.emailLabel}</p>
                 <p className="font-medium break-all">{view.contacto.email}</p>
                 <Button className="w-full" variant="outline" asChild>
-                  <a href={mailHref(view.contacto.email)}>Enviar email</a>
+                  <a href={mailHref(view.contacto.email)}>{t('ayuda.sendEmail')}</a>
                 </Button>
               </>
             )}
@@ -354,21 +351,21 @@ export default function AyudaSoporte() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <MessageCircle className="h-5 w-5 text-emerald-600" />
-              WhatsApp
+              {t('ayuda.whatsapp')}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
             {editing ? (
               <>
                 <div className="space-y-1">
-                  <Label className="text-xs">Etiqueta</Label>
+                  <Label className="text-xs">{t('ayuda.label')}</Label>
                   <Input
                     value={view.contacto.whatsappLabel}
                     onChange={(e) => updateContacto({ whatsappLabel: e.target.value })}
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs">Número (con código país)</Label>
+                  <Label className="text-xs">{t('ayuda.numberWithCountry')}</Label>
                   <Input
                     value={view.contacto.whatsapp}
                     onChange={(e) => updateContacto({ whatsapp: e.target.value })}
@@ -385,7 +382,7 @@ export default function AyudaSoporte() {
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    Abrir chat
+                    {t('ayuda.openChat')}
                   </a>
                 </Button>
               </>
@@ -401,9 +398,9 @@ export default function AyudaSoporte() {
             <div>
               <CardTitle className="flex items-center gap-2 text-base">
                 <FileText className="h-5 w-5" />
-                Documentación
+                {t('ayuda.docs')}
               </CardTitle>
-              <CardDescription>Manuales y guías de usuario</CardDescription>
+              <CardDescription>{t('ayuda.docsDesc')}</CardDescription>
             </div>
             {editing && (
               <Button type="button" size="sm" variant="outline" onClick={() => addLink('documentacion')}>
@@ -437,7 +434,7 @@ export default function AyudaSoporte() {
                     onClick={() => removeLink('documentacion', item.id)}
                   >
                     <Trash2 className="h-4 w-4 mr-1" />
-                    Quitar
+                    {t('ayuda.remove')}
                   </Button>
                 </div>
               ) : (
@@ -453,7 +450,7 @@ export default function AyudaSoporte() {
               )
             )}
             {view.documentacion.length === 0 && (
-              <p className="text-sm text-muted-foreground">Sin documentos publicados</p>
+              <p className="text-sm text-muted-foreground">{t('ayuda.emptyDocs')}</p>
             )}
           </CardContent>
         </Card>
@@ -463,9 +460,9 @@ export default function AyudaSoporte() {
             <div>
               <CardTitle className="flex items-center gap-2 text-base">
                 <Video className="h-5 w-5" />
-                Videos tutoriales
+                {t('ayuda.videos')}
               </CardTitle>
-              <CardDescription>Aprende paso a paso</CardDescription>
+              <CardDescription>{t('ayuda.videosDesc')}</CardDescription>
             </div>
             {editing && (
               <Button type="button" size="sm" variant="outline" onClick={() => addLink('videos')}>
@@ -495,7 +492,7 @@ export default function AyudaSoporte() {
                     onClick={() => removeLink('videos', item.id)}
                   >
                     <Trash2 className="h-4 w-4 mr-1" />
-                    Quitar
+                    {t('ayuda.remove')}
                   </Button>
                 </div>
               ) : (
@@ -511,7 +508,7 @@ export default function AyudaSoporte() {
               )
             )}
             {view.videos.length === 0 && (
-              <p className="text-sm text-muted-foreground">Sin videos publicados</p>
+              <p className="text-sm text-muted-foreground">{t('ayuda.emptyVideos')}</p>
             )}
           </CardContent>
         </Card>
@@ -523,9 +520,13 @@ export default function AyudaSoporte() {
           <div>
             <CardTitle className="flex items-center gap-2 text-base">
               <HelpCircle className="h-5 w-5" />
-              Preguntas frecuentes
+              {t('ayuda.faq')}
             </CardTitle>
-            <CardDescription>Respuestas a las dudas más comunes</CardDescription>
+            <CardDescription>
+              {locale === 'en'
+                ? 'Answers to the most common questions'
+                : 'Respuestas a las dudas más comunes'}
+            </CardDescription>
           </div>
           {editing && (
             <Button type="button" size="sm" variant="outline" onClick={addFaq}>
@@ -558,7 +559,7 @@ export default function AyudaSoporte() {
                     onClick={() => removeFaq(faq.id)}
                   >
                     <Trash2 className="h-4 w-4 mr-1" />
-                    Quitar
+                    {t('ayuda.remove')}
                   </Button>
                 </div>
               ))}
@@ -574,7 +575,7 @@ export default function AyudaSoporte() {
                 </AccordionItem>
               ))}
               {view.faqs.length === 0 && (
-                <p className="text-sm text-muted-foreground py-4">Sin preguntas publicadas</p>
+                <p className="text-sm text-muted-foreground py-4">{t('ayuda.emptyFaq')}</p>
               )}
             </Accordion>
           )}
@@ -586,7 +587,7 @@ export default function AyudaSoporte() {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <Info className="h-5 w-5" />
-            Información del sistema
+            {t('ayuda.systemInfo')}
           </CardTitle>
         </CardHeader>
         <CardContent>

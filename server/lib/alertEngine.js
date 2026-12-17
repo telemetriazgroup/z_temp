@@ -21,6 +21,8 @@ import {
   buildApiSinConexionEmail,
   buildCoberturaHorariaEmail,
 } from './emailBuilder.js';
+import { alertCopy, formatTempForAlert } from './emailI18n.js';
+import { getUserByUsername, normalizeIdioma } from './usersRepository.js';
 import { buildTrazabilidadEmailPack } from './emailTraceability.js';
 import { deviceRowKey } from './telemetry.js';
 import { loadCurrentDispositivos, loadSourceDispositivos } from './dashboard/fleetStore.js';
@@ -287,9 +289,32 @@ function umbralAlcanzado(umbrales, horas) {
   return mejor;
 }
 
-function detalleAlertaWhatsapp(estado, since, umbralHoras, horasTotal, detalleCorto) {
+function prefsForGrupo(grupo) {
+  const owner = grupo?.ownerUsername
+    ? getUserByUsername(String(grupo.ownerUsername))
+    : null;
+  const idioma = normalizeIdioma(owner?.idioma ?? 'es');
+  const temperaturaUnidad =
+    String(owner?.temperaturaUnidad ?? 'C').toUpperCase() === 'F' ? 'F' : 'C';
+  const tzLabel = String(owner?.zonaHoraria ?? 'GMT-5').trim() || 'GMT-5';
+  return {
+    idioma,
+    locale: idioma,
+    temperaturaUnidad,
+    tzLabel,
+    copy: alertCopy(idioma),
+  };
+}
+
+function detalleAlertaWhatsapp(estado, since, umbralHoras, horasTotal, detalleCorto, copy) {
+  const c = copy ?? alertCopy('es');
   if (Number(horasTotal) > 24) {
-    return `Hoy lleva más de ${formatUmbralHoras(umbralHoras)} ${estado}. El evento lleva ${horasTotal} h en total, desde ${formatRef(since)}.`;
+    return c.waDetalleLargo(
+      formatUmbralHoras(umbralHoras),
+      estado,
+      horasTotal,
+      formatRef(since)
+    );
   }
   return detalleCorto;
 }
@@ -773,16 +798,19 @@ function nombreAlerta(assignment, dispositivo) {
   return nombrePlataforma;
 }
 
-function lineaAhora(dispositivo) {
+function lineaAhora(dispositivo, prefs) {
   const d = dispositivo?.ultimo_dato ?? {};
+  const unit = prefs?.temperaturaUnidad ?? 'C';
+  const c = prefs?.copy ?? alertCopy('es');
   const eva = evaporadorValido(d.evaporation_coil);
+  const fmt = (v) => formatTempForAlert(v, unit).replace(' °', '°');
   const partes = [
-    d.set_point != null ? `set *${d.set_point}*` : null,
-    d.temp_supply_1 != null ? `suministro *${d.temp_supply_1}*` : null,
-    d.return_air != null ? `retorno *${d.return_air}*` : null,
-    eva != null ? `evaporador *${eva}*` : null,
+    d.set_point != null ? `${c.waSet} *${fmt(d.set_point)}*` : null,
+    d.temp_supply_1 != null ? `${c.waSupply} *${fmt(d.temp_supply_1)}*` : null,
+    d.return_air != null ? `${c.waReturn} *${fmt(d.return_air)}*` : null,
+    eva != null ? `${c.waEvap} *${fmt(eva)}*` : null,
   ].filter(Boolean);
-  return partes.length ? `Ahora: ${partes.join(' · ')}` : null;
+  return partes.length ? `${c.waNow}: ${partes.join(' · ')}` : null;
 }
 
 function estadoEnNegrita(titulo, detalle) {
@@ -797,10 +825,16 @@ function estadoEnNegrita(titulo, detalle) {
   return `*${t}*\n${d}`;
 }
 
-function espejoWhatsapp({ assignment, dispositivo, titulo, detalle, grupo, marca = '' }) {
+function espejoWhatsapp({ assignment, dispositivo, titulo, detalle, grupo, marca = '', prefs }) {
+  const p = prefs ?? prefsForGrupo(grupo);
   const clave = `${assignment?.rowKey}|${titulo}|${marca}`;
   const nombre = nombreAlerta(assignment, dispositivo);
-  const texto = [`*${nombre}*`, estadoEnNegrita(titulo, detalle), lineaAhora(dispositivo), 'Escribe *resumen* o *menu* para ver el equipo.']
+  const texto = [
+    `*${nombre}*`,
+    estadoEnNegrita(titulo, detalle),
+    lineaAhora(dispositivo, p),
+    p.copy.waFooter,
+  ]
     .filter(Boolean)
     .join('\n');
   void publicarAlertaIndividual(clave, {
@@ -880,7 +914,9 @@ async function sendRecuperacionEnRangoMail({
   }
 
   const { dispositivoReeferId, nombrePlataforma } = resolveLabels(assignment, dispositivo);
+  const prefs = prefsForGrupo(grupo);
   const content = buildRecuperacionEnRangoEmail({
+    ...prefs,
     dispositivo,
     dispositivoReeferId,
     nombrePlataforma,
@@ -1461,7 +1497,9 @@ export async function runAlertCycle(options = {}) {
         let avisoOfflineEsteCiclo = false;
 
         if (!yaAvisadoUsuario && userEmails.length > 0) {
+          const prefsOffline = prefsForGrupo(grupo);
           const contentUser = buildFueraDeLineaEmail({
+            ...prefsOffline,
             dispositivo,
             dispositivoReeferId,
             nombrePlataforma,
@@ -1567,6 +1605,7 @@ export async function runAlertCycle(options = {}) {
           acciones.push('sin correo operativo individual: la zona va en el resumen de cobertura');
         } else if (dueZtrackOffline(state, assignment.rowKey, now) && ZTRACK_OPS_EMAIL) {
           const contentOps = buildFueraDeLineaEmail({
+            ...prefsForGrupo(grupo),
             dispositivo,
             dispositivoReeferId,
             nombrePlataforma,
@@ -1737,7 +1776,9 @@ export async function runAlertCycle(options = {}) {
           dispositivoReeferId,
           nombrePlataforma
         );
+        const prefsApagado = prefsForGrupo(grupo);
         const content = buildApagadoEmail({
+          ...prefsApagado,
           dispositivo,
           dispositivoReeferId,
           nombrePlataforma,
@@ -1763,16 +1804,24 @@ export async function runAlertCycle(options = {}) {
           espejoWhatsapp({
             assignment,
             dispositivo,
-            titulo: 'Apagado',
+            titulo: prefsApagado.copy.waPowerOffTitle,
             marca: `${episode.since}|${hoy}|${umbralHoras}`,
-            detalle: detalleConSensor(detalleAlertaWhatsapp(
-              'apagado',
-              episode.since,
-              umbralHoras,
-              horasApagadoReport,
-              `Apagado desde ${formatRef(episode.since)}. Lleva ${horasApagadoReport} h. Aviso de ${formatUmbralHoras(umbralHoras)}.`
-            )),
+            detalle: detalleConSensor(
+              detalleAlertaWhatsapp(
+                prefsApagado.copy.waEstadoApagado,
+                episode.since,
+                umbralHoras,
+                horasApagadoReport,
+                prefsApagado.copy.waDetalleCortoApagado(
+                  formatRef(episode.since),
+                  horasApagadoReport,
+                  formatUmbralHoras(umbralHoras)
+                ),
+                prefsApagado.copy
+              )
+            ),
             grupo,
+            prefs: prefsApagado,
           });
           addEnvio({
             id: envioId,
@@ -2152,7 +2201,9 @@ export async function runAlertCycle(options = {}) {
           dispositivoReeferId,
           nombrePlataforma
         );
+        const prefsFuera = prefsForGrupo(grupo);
         const content = buildFueraDeRangoEmail({
+          ...prefsFuera,
           dispositivo,
           dispositivoReeferId,
           nombrePlataforma,
@@ -2198,16 +2249,24 @@ export async function runAlertCycle(options = {}) {
           espejoWhatsapp({
             assignment,
             dispositivo,
-            titulo: 'Fuera de rango',
+            titulo: prefsFuera.copy.waOutOfRangeTitle,
             marca: `${episode.since}|${hoy}|${umbralHoras}`,
-            detalle: detalleConSensor(detalleAlertaWhatsapp(
-              'fuera de rango',
-              episode.since,
-              umbralHoras,
-              horasAcumuladas,
-              `Fuera de rango desde ${formatRef(episode.since)}. Lleva ${horasAcumuladas} h. Aviso de ${formatUmbralHoras(umbralHoras)}.`
-            )),
+            detalle: detalleConSensor(
+              detalleAlertaWhatsapp(
+                prefsFuera.copy.waEstadoFuera,
+                episode.since,
+                umbralHoras,
+                horasAcumuladas,
+                prefsFuera.copy.waDetalleCortoFuera(
+                  formatRef(episode.since),
+                  horasAcumuladas,
+                  formatUmbralHoras(umbralHoras)
+                ),
+                prefsFuera.copy
+              )
+            ),
             grupo,
+            prefs: prefsFuera,
           });
 
           addEnvio({

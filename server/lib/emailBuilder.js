@@ -2,49 +2,62 @@ import { formatDateTimeTz, formatDateSubjectTz } from './timezone.js';
 import { formatUmbralHoras } from './store.js';
 import { buildTrazabilidadText, fmtPowerState } from './emailTraceability.js';
 import { evaporadorValido, temperaturaCajaValida } from './lecturasValidas.js';
+import { alertCopy, formatTempForAlert, normalizeAlertLocale } from './emailI18n.js';
 
-function fmtTemp(v) {
-  if (v == null || Number.isNaN(v)) return '—';
-  return `${v} C°`;
+function fmtTemp(v, unit = 'C') {
+  return formatTempForAlert(v, unit);
 }
 
-function fmtCaja(v) {
+function fmtCaja(v, unit = 'C') {
   const n = temperaturaCajaValida(v);
-  return n == null ? '—' : `${n} C°`;
+  return n == null ? '—' : formatTempForAlert(n, unit);
 }
 
-function fmtEvap(v) {
+function fmtEvap(v, unit = 'C') {
   const n = evaporadorValido(v);
-  return n == null ? '—' : `${n} C°`;
+  return n == null ? '—' : formatTempForAlert(n, unit);
 }
 
 function fmtDateShort(iso) {
   return formatDateTimeTz(iso);
 }
 
-function diaLabel(diaCalendario, hoy) {
-  if (diaCalendario === hoy) return 'el día de hoy';
-  return `el día ${diaCalendario}`;
-}
-
 function roundHoras(h) {
   return Math.round(h * 10) / 10;
 }
 
+function resolveLocaleOpts(params) {
+  const locale = normalizeAlertLocale(params?.idioma ?? params?.locale);
+  const unit = String(params?.temperaturaUnidad ?? 'C').toUpperCase() === 'F' ? 'F' : 'C';
+  const tzLabel = String(params?.tzLabel ?? 'GMT-5').trim() || 'GMT-5';
+  return { locale, unit, tzLabel, copy: alertCopy(locale) };
+}
+
+function diaLabel(diaCalendario, hoy, copy) {
+  if (diaCalendario === hoy) return copy.dayToday;
+  return copy.dayOn(diaCalendario);
+}
+
 /** Solo umbral alcanzado + día (sin repetir horas acumuladas). */
-function buildTiempoUmbralTexto({ umbralHoras, diaCalendario, hoy, esPrueba, prefijoSimulacion, prefijoNormal }) {
-  const diaTxt = diaLabel(diaCalendario, hoy);
+function buildTiempoUmbralTexto({
+  umbralHoras,
+  diaCalendario,
+  hoy,
+  esPrueba,
+  prefijoSimulacion,
+  prefijoNormal,
+  copy,
+}) {
+  const diaTxt = diaLabel(diaCalendario, hoy, copy);
   if (esPrueba) {
     return `${prefijoSimulacion} ${formatUmbralHoras(umbralHoras)} ${diaTxt}.`;
   }
   return `${prefijoNormal} ${formatUmbralHoras(umbralHoras)} ${diaTxt}.`;
 }
 
-function buildParametrosLinea(d, powerLabel) {
-  const power =
-    powerLabel ??
-    fmtPowerState(d.power_state ?? null);
-  return `Set ${fmtTemp(d.set_point)} · Supply ${fmtCaja(d.temp_supply_1)} · Return ${fmtCaja(d.return_air)} · Evap. ${fmtEvap(d.evaporation_coil)} · Power: ${power}`;
+function buildParametrosLinea(d, powerLabel, unit = 'C') {
+  const power = powerLabel ?? fmtPowerState(d.power_state ?? null);
+  return `Set ${fmtTemp(d.set_point, unit)} · Supply ${fmtCaja(d.temp_supply_1, unit)} · Return ${fmtCaja(d.return_air, unit)} · Evap. ${fmtEvap(d.evaporation_coil, unit)} · Power: ${power}`;
 }
 
 function buildDetalleEventoTexto({
@@ -62,29 +75,31 @@ function buildDetalleEventoTexto({
   ultimaComunicacion,
   parametrosLinea,
   trazText,
+  copy,
+  tzLabel,
 }) {
   return [
-    `Señores ${cliente}`,
+    copy.gentlemen(cliente),
     '',
     intro,
     '',
-    'Detalle del evento :',
-    `• Nombre en la plataforma: ${nombrePlataforma}`,
-    `• Tipo de Alarma: ${tipoAlarma}`,
+    copy.eventDetail,
+    `• ${copy.platformName}: ${nombrePlataforma}`,
+    `• ${copy.alarmType}: ${tipoAlarma}`,
     `• ${tiempoLabel}: ${tiempoTexto}`,
-    `• Día de referencia (umbrales): ${diaCalendario} (GMT-5)`,
-    `• ${inicioLabel}: ${formatDateTimeTz(referenciaDesde)} (GMT-5)`,
-    `• Horas en el día: ~${roundHoras(horasEnDia)} h`,
-    `• Horas acumuladas: ~${roundHoras(horasAcumuladas)} h`,
-    `• Última comunicación: ${fmtDateShort(ultimaComunicacion)} (GMT-5)`,
+    `• ${copy.refDay}: ${diaCalendario} (${tzLabel})`,
+    `• ${inicioLabel}: ${formatDateTimeTz(referenciaDesde)} (${tzLabel})`,
+    `• ${copy.hoursInDay}: ~${roundHoras(horasEnDia)} h`,
+    `• ${copy.hoursAccumulated}: ~${roundHoras(horasAcumuladas)} h`,
+    `• ${copy.lastComm}: ${fmtDateShort(ultimaComunicacion)} (${tzLabel})`,
     '',
-    'Últimos parámetros registrados :',
+    copy.lastParams,
     parametrosLinea,
     ...trazText,
     '',
-    'Atentamente,',
+    copy.regards,
     'ZTRACK-ZGROUP',
-    'Sistema de Monitoreo y Alertas',
+    copy.systemName,
   ];
 }
 
@@ -103,24 +118,31 @@ function buildDetalleEventoHtml({
   ultimaComunicacion,
   parametrosLinea,
   trazabilidadHtml,
+  copy,
+  tzLabel,
+  locale,
 }) {
-  return `<!DOCTYPE html><html lang="es"><body style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5">
-<p>Señores <strong>${cliente}</strong></p>
+  const saludoHtml =
+    locale === 'en'
+      ? `Dear <strong>${cliente}</strong>`
+      : `Señores <strong>${cliente}</strong>`;
+  return `<!DOCTYPE html><html lang="${locale}"><body style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5">
+<p>${saludoHtml}</p>
 <p>${intro}</p>
-<p><strong>Detalle del evento :</strong></p>
+<p><strong>${copy.eventDetail}</strong></p>
 <ul>
-<li><strong>Nombre en la plataforma:</strong> ${nombrePlataforma}</li>
-<li><strong>Tipo de Alarma:</strong> ${tipoAlarma}</li>
+<li><strong>${copy.platformName}:</strong> ${nombrePlataforma}</li>
+<li><strong>${copy.alarmType}:</strong> ${tipoAlarma}</li>
 <li><strong>${tiempoLabel}:</strong> ${tiempoTexto}</li>
-<li><strong>Día de referencia (umbrales):</strong> ${diaCalendario} (GMT-5)</li>
-<li><strong>${inicioLabel}:</strong> ${formatDateTimeTz(referenciaDesde)} (GMT-5)</li>
-<li><strong>Horas en el día:</strong> ~${roundHoras(horasEnDia)} h</li>
-<li><strong>Horas acumuladas:</strong> ~${roundHoras(horasAcumuladas)} h</li>
-<li><strong>Última comunicación:</strong> ${fmtDateShort(ultimaComunicacion)} (GMT-5)</li>
+<li><strong>${copy.refDay}:</strong> ${diaCalendario} (${tzLabel})</li>
+<li><strong>${inicioLabel}:</strong> ${formatDateTimeTz(referenciaDesde)} (${tzLabel})</li>
+<li><strong>${copy.hoursInDay}:</strong> ~${roundHoras(horasEnDia)} h</li>
+<li><strong>${copy.hoursAccumulated}:</strong> ~${roundHoras(horasAcumuladas)} h</li>
+<li><strong>${copy.lastComm}:</strong> ${fmtDateShort(ultimaComunicacion)} (${tzLabel})</li>
 </ul>
-<p><strong>Últimos parámetros registrados :</strong><br>${parametrosLinea}</p>
+<p><strong>${copy.lastParams}</strong><br>${parametrosLinea}</p>
 ${trazabilidadHtml}
-<p>Atentamente,<br><strong>ZTRACK-ZGROUP</strong></p></body></html>`;
+<p>${copy.regards}<br><strong>ZTRACK-ZGROUP</strong></p></body></html>`;
 }
 
 export function buildFueraDeRangoEmail(params) {
@@ -141,44 +163,50 @@ export function buildFueraDeRangoEmail(params) {
     trazabilidadAttachments = [],
   } = params;
 
+  const { locale, unit, tzLabel, copy } = resolveLocaleOpts(params);
   const d = dispositivo.ultimo_dato ?? {};
   const acumulado = horasAcumuladas ?? horasFueraRango;
   const enDia = horasEnDia ?? horasFueraRango;
   const fechaAlerta = formatDateSubjectTz(new Date());
-  const tipoAlarma = esPrueba ? 'FUERA DE RANGO (PRUEBA)' : 'FUERA DE RANGO';
-  const subject = `REEFER ${dispositivoReeferId} - ${nombrePlataforma} - ALERTA ${tipoAlarma} ${fechaAlerta}`;
+  const tipoAlarma = esPrueba ? copy.outOfRangeTest : copy.outOfRange;
+  const subject = copy.alertSubject(
+    dispositivoReeferId,
+    nombrePlataforma,
+    tipoAlarma,
+    fechaAlerta
+  );
 
   const tiempoTexto = buildTiempoUmbralTexto({
     umbralHoras,
     diaCalendario,
     hoy,
     esPrueba,
-    prefijoSimulacion: 'Simulación: mayor a',
-    prefijoNormal: 'Mayor a',
+    prefijoSimulacion: copy.outOfRangePrefijoTest,
+    prefijoNormal: copy.outOfRangePrefijo,
+    copy,
   });
 
-  const intro = esPrueba
-    ? 'Se envía este correo de PRUEBA de FUERA DE RANGO generado por la plataforma ZTRACK.'
-    : 'Se notifica la siguiente ALERTA FUERA DE RANGO.';
-
+  const intro = esPrueba ? copy.outOfRangeIntroTest : copy.outOfRangeIntro;
   const trazText = buildTrazabilidadText(params.trazabilidad ?? null);
-  const parametrosLinea = buildParametrosLinea(d);
+  const parametrosLinea = buildParametrosLinea(d, undefined, unit);
 
   const text = buildDetalleEventoTexto({
     cliente,
     intro,
     nombrePlataforma,
     tipoAlarma,
-    tiempoLabel: 'Tiempo fuera de rango',
+    tiempoLabel: copy.outOfRangeTime,
     tiempoTexto,
     diaCalendario,
-    inicioLabel: 'Inicio fuera de rango',
+    inicioLabel: copy.outOfRangeStart,
     referenciaDesde,
     horasEnDia: enDia,
     horasAcumuladas: acumulado,
     ultimaComunicacion: dispositivo.ultima_actualizacion,
     parametrosLinea,
     trazText,
+    copy,
+    tzLabel,
   }).join('\n');
 
   const html = buildDetalleEventoHtml({
@@ -186,16 +214,19 @@ export function buildFueraDeRangoEmail(params) {
     intro,
     nombrePlataforma,
     tipoAlarma,
-    tiempoLabel: 'Tiempo fuera de rango',
+    tiempoLabel: copy.outOfRangeTime,
     tiempoTexto,
     diaCalendario,
-    inicioLabel: 'Inicio fuera de rango',
+    inicioLabel: copy.outOfRangeStart,
     referenciaDesde,
     horasEnDia: enDia,
     horasAcumuladas: acumulado,
     ultimaComunicacion: dispositivo.ultima_actualizacion,
     parametrosLinea,
     trazabilidadHtml,
+    copy,
+    tzLabel,
+    locale,
   });
 
   return { subject, text, html, attachments: trazabilidadAttachments };
@@ -219,44 +250,50 @@ export function buildApagadoEmail(params) {
     trazabilidadAttachments = [],
   } = params;
 
+  const { locale, unit, tzLabel, copy } = resolveLocaleOpts(params);
   const d = dispositivo.ultimo_dato ?? {};
   const acumulado = horasAcumuladas ?? horasApagado;
   const enDia = horasEnDia ?? horasApagado;
   const fechaAlerta = formatDateSubjectTz(new Date());
-  const tipoAlarma = esPrueba ? 'APAGADO (PRUEBA)' : 'APAGADO';
-  const subject = `REEFER ${dispositivoReeferId} - ${nombrePlataforma} - ALERTA ${tipoAlarma} ${fechaAlerta}`;
+  const tipoAlarma = esPrueba ? copy.powerOffTest : copy.powerOff;
+  const subject = copy.alertSubject(
+    dispositivoReeferId,
+    nombrePlataforma,
+    tipoAlarma,
+    fechaAlerta
+  );
 
   const tiempoTexto = buildTiempoUmbralTexto({
     umbralHoras,
     diaCalendario,
     hoy,
     esPrueba,
-    prefijoSimulacion: 'Simulación: equipo apagado más de',
-    prefijoNormal: 'Equipo apagado más de',
+    prefijoSimulacion: copy.powerOffPrefijoTest,
+    prefijoNormal: copy.powerOffPrefijo,
+    copy,
   });
 
-  const intro = esPrueba
-    ? 'Se envía este correo de PRUEBA de APAGADO generado por la plataforma ZTRACK.'
-    : 'Se notifica la siguiente ALERTA APAGADO.';
-
+  const intro = esPrueba ? copy.powerOffIntroTest : copy.powerOffIntro;
   const trazText = buildTrazabilidadText(params.trazabilidad ?? null);
-  const parametrosLinea = buildParametrosLinea(d, 'APAGADO');
+  const parametrosLinea = buildParametrosLinea(d, copy.powerOff, unit);
 
   const text = buildDetalleEventoTexto({
     cliente,
     intro,
     nombrePlataforma,
     tipoAlarma,
-    tiempoLabel: 'Tiempo apagado',
+    tiempoLabel: copy.powerOffTime,
     tiempoTexto,
     diaCalendario,
-    inicioLabel: 'Inicio apagado',
+    inicioLabel: copy.powerOffStart,
     referenciaDesde,
     horasEnDia: enDia,
     horasAcumuladas: acumulado,
     ultimaComunicacion: dispositivo.ultima_actualizacion,
     parametrosLinea,
     trazText,
+    copy,
+    tzLabel,
   }).join('\n');
 
   const html = buildDetalleEventoHtml({
@@ -264,16 +301,19 @@ export function buildApagadoEmail(params) {
     intro,
     nombrePlataforma,
     tipoAlarma,
-    tiempoLabel: 'Tiempo apagado',
+    tiempoLabel: copy.powerOffTime,
     tiempoTexto,
     diaCalendario,
-    inicioLabel: 'Inicio apagado',
+    inicioLabel: copy.powerOffStart,
     referenciaDesde,
     horasEnDia: enDia,
     horasAcumuladas: acumulado,
     ultimaComunicacion: dispositivo.ultima_actualizacion,
     parametrosLinea,
     trazabilidadHtml,
+    copy,
+    tzLabel,
+    locale,
   });
 
   return { subject, text, html, attachments: trazabilidadAttachments };
@@ -292,13 +332,18 @@ export function buildRecuperacionEnRangoEmail(params) {
     umbralesEnviados = [],
   } = params;
 
+  const { locale, unit, tzLabel, copy } = resolveLocaleOpts(params);
   const d = dispositivo.ultimo_dato ?? {};
   const fechaAlerta = formatDateSubjectTz(new Date());
-  const tipoAlarma = 'EQUIPO VOLVIÓ A RANGO';
-  const subject = `REEFER ${dispositivoReeferId} - ${nombrePlataforma} - ${tipoAlarma} ${fechaAlerta}`;
-  const intro =
-    'Se notifica que el equipo, que estuvo fuera de rango, ya se reguló y volvió a estar en rangos normales de temperatura.';
-  const parametrosLinea = buildParametrosLinea(d);
+  const tipoAlarma = copy.recovered;
+  const subject = copy.recoveredSubject(
+    dispositivoReeferId,
+    nombrePlataforma,
+    tipoAlarma,
+    fechaAlerta
+  );
+  const intro = copy.recoveredIntro;
+  const parametrosLinea = buildParametrosLinea(d, undefined, unit);
   const dur =
     durationHours != null && !Number.isNaN(durationHours)
       ? `~${roundHoras(durationHours)} h`
@@ -309,42 +354,46 @@ export function buildRecuperacionEnRangoEmail(params) {
       : '—';
 
   const text = [
-    `Señores ${cliente}`,
+    copy.gentlemen(cliente),
     '',
     intro,
     '',
-    'Detalle del evento :',
-    `• Nombre en la plataforma: ${nombrePlataforma}`,
-    `• Tipo de Alarma: ${tipoAlarma}`,
-    `• Inicio fuera de rango: ${formatDateTimeTz(referenciaDesde)} (GMT-5)`,
-    `• Recuperación: ${formatDateTimeTz(recuperadoAt)} (GMT-5)`,
-    `• Duración del incidente: ${dur}`,
-    `• Alertas fuera de rango enviadas en el intervalo: ${umbralesTxt}`,
-    `• Última comunicación: ${fmtDateShort(dispositivo.ultima_actualizacion)} (GMT-5)`,
+    copy.eventDetail,
+    `• ${copy.platformName}: ${nombrePlataforma}`,
+    `• ${copy.alarmType}: ${tipoAlarma}`,
+    `• ${copy.outOfRangeStart}: ${formatDateTimeTz(referenciaDesde)} (${tzLabel})`,
+    `• ${copy.recovery}: ${formatDateTimeTz(recuperadoAt)} (${tzLabel})`,
+    `• ${copy.duration}: ${dur}`,
+    `• ${copy.alertsSent}: ${umbralesTxt}`,
+    `• ${copy.lastComm}: ${fmtDateShort(dispositivo.ultima_actualizacion)} (${tzLabel})`,
     '',
-    'Últimos parámetros registrados :',
+    copy.lastParams,
     parametrosLinea,
     '',
-    'Atentamente,',
+    copy.regards,
     'ZTRACK-ZGROUP',
-    'Sistema de Monitoreo y Alertas',
+    copy.systemName,
   ].join('\n');
 
-  const html = `<!DOCTYPE html><html lang="es"><body style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5">
-<p>Señores <strong>${cliente}</strong></p>
+  const saludoHtml =
+    locale === 'en'
+      ? `Dear <strong>${cliente}</strong>`
+      : `Señores <strong>${cliente}</strong>`;
+  const html = `<!DOCTYPE html><html lang="${locale}"><body style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5">
+<p>${saludoHtml}</p>
 <p>${intro}</p>
-<p><strong>Detalle del evento :</strong></p>
+<p><strong>${copy.eventDetail}</strong></p>
 <ul>
-<li><strong>Nombre en la plataforma:</strong> ${nombrePlataforma}</li>
-<li><strong>Tipo de Alarma:</strong> ${tipoAlarma}</li>
-<li><strong>Inicio fuera de rango:</strong> ${formatDateTimeTz(referenciaDesde)} (GMT-5)</li>
-<li><strong>Recuperación:</strong> ${formatDateTimeTz(recuperadoAt)} (GMT-5)</li>
-<li><strong>Duración del incidente:</strong> ${dur}</li>
-<li><strong>Alertas fuera de rango enviadas en el intervalo:</strong> ${umbralesTxt}</li>
-<li><strong>Última comunicación:</strong> ${fmtDateShort(dispositivo.ultima_actualizacion)} (GMT-5)</li>
+<li><strong>${copy.platformName}:</strong> ${nombrePlataforma}</li>
+<li><strong>${copy.alarmType}:</strong> ${tipoAlarma}</li>
+<li><strong>${copy.outOfRangeStart}:</strong> ${formatDateTimeTz(referenciaDesde)} (${tzLabel})</li>
+<li><strong>${copy.recovery}:</strong> ${formatDateTimeTz(recuperadoAt)} (${tzLabel})</li>
+<li><strong>${copy.duration}:</strong> ${dur}</li>
+<li><strong>${copy.alertsSent}:</strong> ${umbralesTxt}</li>
+<li><strong>${copy.lastComm}:</strong> ${fmtDateShort(dispositivo.ultima_actualizacion)} (${tzLabel})</li>
 </ul>
-<p><strong>Últimos parámetros registrados :</strong><br>${parametrosLinea}</p>
-<p>Atentamente,<br><strong>ZTRACK-ZGROUP</strong></p></body></html>`;
+<p><strong>${copy.lastParams}</strong><br>${parametrosLinea}</p>
+<p>${copy.regards}<br><strong>ZTRACK-ZGROUP</strong></p></body></html>`;
 
   return { subject, text, html, attachments: [] };
 }
@@ -366,69 +415,77 @@ export function buildFueraDeLineaEmail(params) {
     notaCobertura,
   } = params;
 
+  const { locale, unit, tzLabel, copy } = resolveLocaleOpts(params);
   const d = dispositivo.ultimo_dato ?? {};
   const fechaAlerta = formatDateSubjectTz(new Date());
-  const tipoAlarma = 'EQUIPO FUERA DE LÍNEA';
-  const subject = `REEFER ${dispositivoReeferId} - ${nombrePlataforma} - ALERTA ${tipoAlarma} ${fechaAlerta}`;
+  const tipoAlarma = copy.offline;
+  const subject = copy.alertSubject(
+    dispositivoReeferId,
+    nombrePlataforma,
+    tipoAlarma,
+    fechaAlerta
+  );
   const esOps = variante === 'ops';
-  const intro = esOps
-    ? 'Se notifica ALERTA EQUIPO FUERA DE LÍNEA (correo operativo ZTRACK).'
-    : 'Se notifica que el equipo se encuentra fuera de línea.';
-  const parametrosLinea = buildParametrosLinea(d);
+  const intro = esOps ? copy.offlineIntroOps : copy.offlineIntro;
+  const parametrosLinea = buildParametrosLinea(d, undefined, unit);
   const horasTxt =
     horasOffline != null && !Number.isNaN(horasOffline)
-      ? `~${roundHoras(horasOffline)} h sin comunicación`
+      ? `~${roundHoras(horasOffline)} h`
       : '—';
 
   const linesDetalle = [
-    `• Nombre en la plataforma: ${nombrePlataforma}`,
-    `• Tipo de Alarma: ${tipoAlarma}`,
+    `• ${copy.platformName}: ${nombrePlataforma}`,
+    `• ${copy.alarmType}: ${tipoAlarma}`,
   ];
   if (esOps) {
-    linesDetalle.push(`• Tiempo fuera de línea: ${horasTxt}`);
+    linesDetalle.push(`• ${copy.offlineTime}: ${horasTxt}`);
     linesDetalle.push(
-      `• Última comunicación: ${fmtDateShort(referenciaDesde ?? dispositivo.ultima_actualizacion)} (GMT-5)`
+      `• ${copy.lastComm}: ${fmtDateShort(referenciaDesde ?? dispositivo.ultima_actualizacion)} (${tzLabel})`
     );
   } else {
     linesDetalle.push(
-      `• Última comunicación: ${fmtDateShort(dispositivo.ultima_actualizacion)} (GMT-5)`
+      `• ${copy.lastComm}: ${fmtDateShort(dispositivo.ultima_actualizacion)} (${tzLabel})`
     );
   }
   if (notaCobertura) linesDetalle.push(`• ${notaCobertura}`);
 
   const text = [
-    `Señores ${cliente}`,
+    copy.gentlemen(cliente),
     '',
     intro,
     '',
-    'Detalle del evento :',
+    copy.eventDetail,
     ...linesDetalle,
     '',
-    'Últimos parámetros registrados :',
+    copy.lastParams,
     parametrosLinea,
     '',
-    'Atentamente,',
+    copy.regards,
     'ZTRACK-ZGROUP',
-    'Sistema de Monitoreo y Alertas',
+    copy.systemName,
   ].join('\n');
 
   const liOps = esOps
-    ? `<li><strong>Tiempo fuera de línea:</strong> ${horasTxt}</li>
-<li><strong>Última comunicación:</strong> ${fmtDateShort(referenciaDesde ?? dispositivo.ultima_actualizacion)} (GMT-5)</li>`
-    : `<li><strong>Última comunicación:</strong> ${fmtDateShort(dispositivo.ultima_actualizacion)} (GMT-5)</li>`;
+    ? `<li><strong>${copy.offlineTime}:</strong> ${horasTxt}</li>
+<li><strong>${copy.lastComm}:</strong> ${fmtDateShort(referenciaDesde ?? dispositivo.ultima_actualizacion)} (${tzLabel})</li>`
+    : `<li><strong>${copy.lastComm}:</strong> ${fmtDateShort(dispositivo.ultima_actualizacion)} (${tzLabel})</li>`;
 
-  const html = `<!DOCTYPE html><html lang="es"><body style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5">
-<p>Señores <strong>${cliente}</strong></p>
+  const saludoHtml =
+    locale === 'en'
+      ? `Dear <strong>${cliente}</strong>`
+      : `Señores <strong>${cliente}</strong>`;
+  const html = `<!DOCTYPE html><html lang="${locale}"><body style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5">
+<p>${saludoHtml}</p>
 <p>${intro}</p>
-<p><strong>Detalle del evento :</strong></p>
+<p><strong>${copy.eventDetail}</strong></p>
 <ul>
-<li><strong>Nombre en la plataforma:</strong> ${nombrePlataforma}</li>
-<li><strong>Tipo de Alarma:</strong> ${tipoAlarma}</li>
+<li><strong>${copy.platformName}:</strong> ${nombrePlataforma}</li>
+<li><strong>${copy.alarmType}:</strong> ${tipoAlarma}</li>
 ${liOps}
 ${notaCobertura ? `<li>${escHtml(notaCobertura)}</li>` : ''}
 </ul>
-<p><strong>Últimos parámetros registrados :</strong><br>${parametrosLinea}</p>
-<p>Atentamente,<br><strong>ZTRACK-ZGROUP</strong></p></body></html>`;
+<p><strong>${copy.lastParams}</strong><br>${parametrosLinea}</p>
+<p>${copy.regards}<br><strong>ZTRACK-ZGROUP</strong></p></body></html>`;
 
   return { subject, text, html, attachments: [] };
 }

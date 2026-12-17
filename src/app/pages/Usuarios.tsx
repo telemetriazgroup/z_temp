@@ -14,7 +14,6 @@ import {
   userIsAdmin,
   resolveUserCategory,
   adminMaxManagedUsers,
-  categoryLabel,
   actorMayGrantPermission,
 } from '../modules/usuario';
 import { fetchEmpresas } from '../modules/empresa';
@@ -49,6 +48,7 @@ import {
 } from '../components/ui/dialog';
 import { Plus, Pencil, Trash2, Shield, Thermometer, LineChart, LogIn } from 'lucide-react';
 import { useT } from '../i18n';
+import { joinWhatsAppNumber, splitWhatsAppNumber } from '../lib/timeZones';
 
 const emptyForm = {
   username: '',
@@ -63,6 +63,7 @@ const emptyForm = {
   dni: '',
   correo: '',
   telefono: '',
+  whatsappCountryCode: '51',
   whatsappNumero: '',
   aprobarWhatsapp: false,
   sexo: '' as '' | UserSexo,
@@ -71,6 +72,7 @@ const emptyForm = {
   puedeControlTemperatura: false,
   puedeAnalisisTelemetria: false,
   puedeIncidentes: false,
+  verListadoPorGrupos: false,
   flotaCompleta: false,
 };
 
@@ -82,9 +84,7 @@ function personalPayload(form: typeof emptyForm) {
     dni: form.dni.trim() || undefined,
     correo: form.correo.trim() || undefined,
     telefono: form.telefono.trim() || undefined,
-    whatsappNumero: form.whatsappNumero.trim()
-      ? `51${form.whatsappNumero.replace(/\D/g, '').replace(/^51/, '')}`
-      : '',
+    whatsappNumero: joinWhatsAppNumber(form.whatsappCountryCode, form.whatsappNumero),
     sexo: form.sexo || undefined,
     empresaId: form.empresaId && form.empresaId !== '__none__' ? form.empresaId : '',
     zonaHoraria: form.zonaHoraria,
@@ -109,6 +109,15 @@ export default function Usuarios() {
   const isSuper = userIsSuperAdmin(currentUser);
   const isAdmin = userIsAdmin(currentUser);
   const canManage = userCanManageUsers(currentUser);
+  const canGrantControl = actorMayGrantPermission(
+    currentUser,
+    'puedeControlTemperatura'
+  );
+  const canGrantAnalisis = actorMayGrantPermission(
+    currentUser,
+    'puedeAnalisisTelemetria'
+  );
+  const showSpecialPermissions = canGrantControl || canGrantAnalisis;
   const quotaMax = adminMaxManagedUsers(currentUser);
   const managedCount = users.filter(
     (u) =>
@@ -128,11 +137,11 @@ export default function Usuarios() {
       setUsers(list);
       setEmpresas(emps);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'No se pudo cargar usuarios');
+      setError(e instanceof Error ? e.message : t('usuarios.loadError'));
     } finally {
       setLoading(false);
     }
-  }, [currentUser]);
+  }, [currentUser, t]);
 
   useEffect(() => {
     void reload();
@@ -148,6 +157,8 @@ export default function Usuarios() {
       ...emptyForm,
       category: isAdmin ? 'user' : 'user',
       role: isAdmin ? 'Monitoreo' : 'Monitoreo',
+      // Hereda la vista por grupos del admin creador.
+      verListadoPorGrupos: currentUser?.verListadoPorGrupos === true,
     });
     setError(null);
     setDialogOpen(true);
@@ -169,7 +180,13 @@ export default function Usuarios() {
       dni: u.dni ?? '',
       correo: u.correo ?? '',
       telefono: u.telefono ?? '',
-      whatsappNumero: (u.whatsappNumero ?? '').replace(/^51/, ''),
+      ...(() => {
+        const parts = splitWhatsAppNumber(u.whatsappNumero ?? '');
+        return {
+          whatsappCountryCode: parts.countryCode || '51',
+          whatsappNumero: parts.national,
+        };
+      })(),
       aprobarWhatsapp: false,
       sexo: (u.sexo as UserSexo) ?? '',
       empresaId: u.empresaId ?? '',
@@ -177,6 +194,7 @@ export default function Usuarios() {
       puedeControlTemperatura: u.puedeControlTemperatura === true,
       puedeAnalisisTelemetria: u.puedeAnalisisTelemetria === true,
       puedeIncidentes: u.puedeIncidentes === true,
+      verListadoPorGrupos: u.verListadoPorGrupos === true,
       flotaCompleta:
         resolveUserCategory(u) === 'admin' && u.deviceAccess?.includes('all') === true,
     });
@@ -188,11 +206,11 @@ export default function Usuarios() {
     setError(null);
     const username = form.username.trim();
     if (!username) {
-      setError('El usuario es obligatorio');
+      setError(t('usuarios.usernameRequired'));
       return;
     }
     if (!editingId && !form.password.trim()) {
-      setError('La contraseña es obligatoria al crear');
+      setError(t('usuarios.passwordRequired'));
       return;
     }
 
@@ -209,9 +227,12 @@ export default function Usuarios() {
         role: form.role,
         category,
         superUser: category === 'superadmin',
-        puedeControlTemperatura: form.puedeControlTemperatura === true,
-        puedeAnalisisTelemetria: form.puedeAnalisisTelemetria === true,
+        puedeControlTemperatura:
+          canGrantControl && form.puedeControlTemperatura === true,
+        puedeAnalisisTelemetria:
+          canGrantAnalisis && form.puedeAnalisisTelemetria === true,
         puedeIncidentes: isSuper && category === 'admin' && form.puedeIncidentes === true,
+        verListadoPorGrupos: form.verListadoPorGrupos === true,
         aprobarWhatsapp: form.aprobarWhatsapp === true,
         ...personal,
       };
@@ -281,7 +302,7 @@ export default function Usuarios() {
       setDialogOpen(false);
       await reload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Error al guardar');
+      setError(e instanceof Error ? e.message : t('usuarios.saveError'));
     } finally {
       setSaving(false);
     }
@@ -293,21 +314,21 @@ export default function Usuarios() {
       await enterAs(u);
       navigate('/listado', { replace: true });
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'No se pudo entrar a esa cuenta');
+      setError(e instanceof Error ? e.message : t('usuarios.enterError'));
     }
   };
 
   const handleDelete = async (u: User) => {
     if (u.id === currentUser?.id) {
-      alert('No puede eliminar su propia sesión desde aquí.');
+      alert(t('usuarios.cannotDeleteSelf'));
       return;
     }
-    if (!window.confirm(`¿Eliminar usuario «${u.username}»?`)) return;
+    if (!window.confirm(t('usuarios.deleteConfirm', { name: u.username }))) return;
     try {
       await deleteUser(u.id, currentUser!.username);
       await reload();
     } catch (e) {
-      alert(e instanceof Error ? e.message : 'No se pudo eliminar');
+      alert(e instanceof Error ? e.message : t('usuarios.deleteError'));
     }
   };
 
@@ -324,8 +345,8 @@ export default function Usuarios() {
           </h1>
           <p className="text-gray-500 mt-1">
             {isAdmin
-              ? `Admin: puede crear hasta ${quotaMax} usuarios (${managedCount}/${quotaMax}). Los equipos se asignan en Administración.`
-              : 'Superadmin: gestión completa de categorías, cuotas y flota.'}
+              ? t('usuarios.subtitleAdmin', { max: quotaMax, used: managedCount })
+              : t('usuarios.subtitleSuper')}
           </p>
         </div>
         <Button onClick={openCreate} disabled={isAdmin && managedCount >= quotaMax}>
@@ -336,17 +357,15 @@ export default function Usuarios() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Listado</CardTitle>
+          <CardTitle>{t('usuarios.listTitle')}</CardTitle>
           <CardDescription>
-            Incluye datos personales opcionales y empresa asignada.
-            {isSuper
-              ? ' El icono de entrar abre esa cuenta para verla y probarla; puede volver a la suya en cualquier momento.'
-              : ''}
+            {t('usuarios.listDesc')}
+            {isSuper ? t('usuarios.listDescEnter') : ''}
           </CardDescription>
         </CardHeader>
         <CardContent>
           {loading ? (
-            <p className="text-sm text-muted-foreground">Cargando usuarios…</p>
+            <p className="text-sm text-muted-foreground">{t('usuarios.loadingUsers')}</p>
           ) : (
             <Table>
               <TableHeader>
@@ -373,7 +392,15 @@ export default function Usuarios() {
                       {u.cargo ?? '—'}
                     </TableCell>
                     <TableCell className="text-sm">{empresaLabel(u.empresaId)}</TableCell>
-                    <TableCell>{u.role}</TableCell>
+                    <TableCell>
+                      {u.role === 'Administrador'
+                        ? t('roles.administrator')
+                        : u.role === 'Monitoreo'
+                          ? t('roles.monitoring')
+                          : u.role === 'Solo Vista'
+                            ? t('roles.viewOnly')
+                            : u.role}
+                    </TableCell>
                     <TableCell>
                       <div className="flex flex-wrap items-center gap-1">
                         <Badge
@@ -385,37 +412,45 @@ export default function Usuarios() {
                                 : 'secondary'
                           }
                         >
-                          {categoryLabel(u)}
+                          {t(`roles.${resolveUserCategory(u)}`)}
                         </Badge>
                         {u.puedeControlTemperatura === true && (
                           <Badge
                             variant="outline"
                             className="gap-1 text-[10px]"
-                            title="Control de temperaturas"
+                            title={t('usuarios.controlTemp')}
                           >
                             <Thermometer className="h-3 w-3" />
-                            Control
+                            {t('usuarios.controlBadge')}
                           </Badge>
                         )}
                         {resolveUserCategory(u) === 'admin' &&
                           u.deviceAccess?.includes('all') === true && (
-                          <Badge variant="outline" className="text-[10px]" title="Flota completa">
-                            Flota completa
+                          <Badge
+                            variant="outline"
+                            className="text-[10px]"
+                            title={t('usuarios.fullFleet')}
+                          >
+                            {t('usuarios.fullFleetBadge')}
                           </Badge>
                         )}
                         {u.puedeIncidentes === true && (
-                          <Badge variant="outline" className="text-[10px]" title="Pestaña de incidentes">
-                            Incidentes
+                          <Badge
+                            variant="outline"
+                            className="text-[10px]"
+                            title={t('usuarios.incidentsTab')}
+                          >
+                            {t('usuarios.incidentsBadge')}
                           </Badge>
                         )}
                         {u.puedeAnalisisTelemetria === true && (
                           <Badge
                             variant="outline"
                             className="gap-1 text-[10px]"
-                            title="Análisis de telemetría"
+                            title={t('usuarios.analisisTelemetria')}
                           >
                             <LineChart className="h-3 w-3" />
-                            Análisis
+                            {t('usuarios.analisisBadge')}
                           </Badge>
                         )}
                       </div>
@@ -425,7 +460,7 @@ export default function Usuarios() {
                         <Button
                           variant="ghost"
                           size="icon"
-                          title={`Entrar como ${u.username}`}
+                          title={t('usuarios.enterAs', { name: u.username })}
                           onClick={() => void handleEnter(u)}
                         >
                           <LogIn className="h-4 w-4" />
@@ -441,7 +476,7 @@ export default function Usuarios() {
                         }
                         title={
                           u.id === currentUser?.id
-                            ? 'Edite su cuenta en Ver perfil'
+                            ? t('usuarios.editOwnInProfile')
                             : undefined
                         }
                       >
@@ -475,111 +510,143 @@ export default function Usuarios() {
               {editingId ? t('usuarios.editUser') : t('usuarios.newUser')}
             </DialogTitle>
             <DialogDescription>
-              {editingId
-                ? 'Deje la contraseña vacía para no cambiarla. Campos personales son opcionales.'
-                : 'Defina credenciales y datos opcionales. Los equipos pueden asignarse después en Administración.'}
+              {editingId ? t('usuarios.editHint') : t('usuarios.createHint')}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-2">
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="grid gap-2">
-                <Label>Usuario *</Label>
+                <Label>{t('usuarios.usernameLabel')}</Label>
                 <Input
                   value={form.username}
                   onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
                   disabled={editingId != null}
                   autoComplete="off"
+                  placeholder={t('usuarios.placeholderUsername')}
                 />
               </div>
               <div className="grid gap-2">
-                <Label>Contraseña</Label>
+                <Label>{t('usuarios.passwordLabel')}</Label>
                 <Input
                   type="password"
                   value={form.password}
                   onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
                   autoComplete="new-password"
+                  placeholder={t('usuarios.placeholderPassword')}
                 />
               </div>
             </div>
 
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="grid gap-2">
-                <Label>Nombres</Label>
+                <Label>{t('perfil.firstName')}</Label>
                 <Input
                   value={form.nombres}
                   onChange={(e) => setForm((f) => ({ ...f, nombres: e.target.value }))}
+                  placeholder={t('usuarios.placeholderFirstName')}
                 />
               </div>
               <div className="grid gap-2">
-                <Label>Apellidos</Label>
+                <Label>{t('perfil.lastName')}</Label>
                 <Input
                   value={form.apellidos}
                   onChange={(e) => setForm((f) => ({ ...f, apellidos: e.target.value }))}
+                  placeholder={t('usuarios.placeholderLastName')}
                 />
               </div>
             </div>
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="grid gap-2">
-                <Label>Cargo</Label>
+                <Label>{t('perfil.position')}</Label>
                 <Input
                   value={form.cargo}
                   onChange={(e) => setForm((f) => ({ ...f, cargo: e.target.value }))}
+                  placeholder={t('usuarios.placeholderPosition')}
                 />
               </div>
               <div className="grid gap-2">
-                <Label>DNI</Label>
+                <Label>{t('perfil.dni')}</Label>
                 <Input
                   value={form.dni}
                   onChange={(e) => setForm((f) => ({ ...f, dni: e.target.value }))}
+                  placeholder={t('usuarios.placeholderDni')}
                 />
               </div>
             </div>
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="grid gap-2">
-                <Label>Correo</Label>
+                <Label>{t('perfil.email')}</Label>
                 <Input
                   type="email"
                   value={form.correo}
                   onChange={(e) => setForm((f) => ({ ...f, correo: e.target.value }))}
+                  placeholder={t('usuarios.placeholderEmail')}
                 />
               </div>
               <div className="grid gap-2">
-                <Label>Teléfono</Label>
+                <Label>{t('perfil.phone')}</Label>
                 <Input
                   value={form.telefono}
                   onChange={(e) => setForm((f) => ({ ...f, telefono: e.target.value }))}
+                  placeholder={t('usuarios.placeholderPhone')}
                 />
               </div>
               <div className="grid gap-2 sm:col-span-2">
-                <Label>WhatsApp de alertas</Label>
-                <div className="flex max-w-sm">
-                  <span className="inline-flex items-center rounded-l-md border border-r-0 px-3 text-sm">+51</span>
+                <Label>{t('perfil.whatsappTitle')}</Label>
+                <div className="flex max-w-md items-stretch">
+                  <div className="flex items-center rounded-l-md border border-r-0 bg-muted/40 px-2 gap-0.5">
+                    <span className="text-sm text-muted-foreground">+</span>
+                    <Input
+                      className="h-8 w-14 border-0 bg-transparent px-1 shadow-none focus-visible:ring-0"
+                      inputMode="numeric"
+                      aria-label={t('perfil.whatsappCountryCode')}
+                      value={form.whatsappCountryCode}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          whatsappCountryCode: e.target.value
+                            .replace(/\D/g, '')
+                            .slice(0, 3),
+                        }))
+                      }
+                      onBlur={() => {
+                        if (!form.whatsappCountryCode.trim()) {
+                          setForm((f) => ({ ...f, whatsappCountryCode: '51' }));
+                        }
+                      }}
+                    />
+                  </div>
                   <Input
                     className="rounded-l-none"
                     inputMode="numeric"
-                    placeholder="987654321"
+                    placeholder={t('perfil.whatsappNumberPlaceholder')}
                     value={form.whatsappNumero}
                     onChange={(e) =>
                       setForm((f) => ({
                         ...f,
-                        whatsappNumero: e.target.value.replace(/\D/g, '').slice(0, 9),
+                        whatsappNumero: e.target.value.replace(/\D/g, '').slice(0, 12),
                       }))
                     }
                   />
                 </div>
+                <p className="text-[11px] text-muted-foreground">
+                  {t('perfil.whatsappHint')}
+                </p>
                 <label className="flex items-center gap-2 text-sm">
                   <input
                     type="checkbox"
                     checked={form.aprobarWhatsapp === true}
-                    onChange={(e) => setForm((f) => ({ ...f, aprobarWhatsapp: e.target.checked }))}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, aprobarWhatsapp: e.target.checked }))
+                    }
                   />
-                  Aprobar este número sin esperar la prueba del cliente
+                  {t('usuarios.approveWhatsapp')}
                 </label>
               </div>
             </div>
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="grid gap-2">
-                <Label>Sexo</Label>
+                <Label>{t('perfil.gender')}</Label>
                 <Select
                   value={form.sexo || '__none__'}
                   onValueChange={(v) =>
@@ -590,18 +657,18 @@ export default function Usuarios() {
                   }
                 >
                   <SelectTrigger>
-                    <SelectValue placeholder="Opcional" />
+                    <SelectValue placeholder={t('common.optional')} />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="__none__">—</SelectItem>
-                    <SelectItem value="M">Masculino</SelectItem>
-                    <SelectItem value="F">Femenino</SelectItem>
-                    <SelectItem value="O">Otro</SelectItem>
+                    <SelectItem value="M">{t('perfil.genderMale')}</SelectItem>
+                    <SelectItem value="F">{t('perfil.genderFemale')}</SelectItem>
+                    <SelectItem value="O">{t('perfil.genderOther')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
               <div className="grid gap-2">
-                <Label>Empresa</Label>
+                <Label>{t('perfil.company')}</Label>
                 <Select
                   value={form.empresaId || '__none__'}
                   onValueChange={(v) =>
@@ -612,10 +679,10 @@ export default function Usuarios() {
                   }
                 >
                   <SelectTrigger>
-                    <SelectValue placeholder="Sin empresa" />
+                    <SelectValue placeholder={t('usuarios.noCompany')} />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="__none__">Sin empresa</SelectItem>
+                    <SelectItem value="__none__">{t('usuarios.noCompany')}</SelectItem>
                     {empresas.map((e) => (
                       <SelectItem key={e.id} value={e.id}>
                         {e.nombre}
@@ -627,7 +694,7 @@ export default function Usuarios() {
             </div>
 
             <div className="grid gap-2">
-              <Label>Rol operativo</Label>
+              <Label>{t('usuarios.operationalRole')}</Label>
               <Select
                 value={form.role}
                 onValueChange={(v) => setForm((f) => ({ ...f, role: v as UserRole }))}
@@ -637,10 +704,10 @@ export default function Usuarios() {
                 </SelectTrigger>
                 <SelectContent>
                   {!isAdmin && (
-                    <SelectItem value="Administrador">Administrador</SelectItem>
+                    <SelectItem value="Administrador">{t('roles.administrator')}</SelectItem>
                   )}
-                  <SelectItem value="Monitoreo">Monitoreo</SelectItem>
-                  <SelectItem value="Solo Vista">Solo Vista</SelectItem>
+                  <SelectItem value="Monitoreo">{t('roles.monitoring')}</SelectItem>
+                  <SelectItem value="Solo Vista">{t('roles.viewOnly')}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -648,7 +715,7 @@ export default function Usuarios() {
             {isSuper && (
               <>
                 <div className="grid gap-2">
-                  <Label>Categoría</Label>
+                  <Label>{t('usuarios.category')}</Label>
                   <Select
                     value={form.category}
                     onValueChange={(v) =>
@@ -663,15 +730,15 @@ export default function Usuarios() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="user">Usuario</SelectItem>
-                      <SelectItem value="admin">Admin</SelectItem>
-                      <SelectItem value="superadmin">Superadmin</SelectItem>
+                      <SelectItem value="user">{t('roles.user')}</SelectItem>
+                      <SelectItem value="admin">{t('roles.admin')}</SelectItem>
+                      <SelectItem value="superadmin">{t('roles.superadmin')}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
                 {form.category === 'admin' && (
                   <div className="grid gap-2">
-                    <Label>Cuota máx. usuarios gestionables</Label>
+                    <Label>{t('usuarios.quota')}</Label>
                     <Input
                       type="number"
                       min={0}
@@ -681,7 +748,7 @@ export default function Usuarios() {
                       }
                     />
                     <p className="text-[11px] text-muted-foreground">
-                      Por defecto 3. Solo el superadmin puede ampliarla.
+                      {t('usuarios.quotaHint')}
                     </p>
                   </div>
                 )}
@@ -696,12 +763,10 @@ export default function Usuarios() {
                     />
                     <div className="grid gap-1 leading-none">
                       <Label htmlFor="flota-completa" className="cursor-pointer">
-                        Flota completa de dispositivos
+                        {t('usuarios.fullFleet')}
                       </Label>
                       <p className="text-[11px] text-muted-foreground">
-                        Solo el superadmin puede dar toda la flota a esta cuenta de
-                        administrador. Si no se marca, los equipos se asignan después
-                        en Administración.
+                        {t('usuarios.fullFleetHint')}
                       </p>
                     </div>
                   </div>
@@ -717,11 +782,10 @@ export default function Usuarios() {
                     />
                     <div className="grid gap-1 leading-none">
                       <Label htmlFor="puede-incidentes" className="cursor-pointer">
-                        Pestaña de incidentes en cada equipo
+                        {t('usuarios.incidentsTab')}
                       </Label>
                       <p className="text-[11px] text-muted-foreground">
-                        Solo el superadmin decide qué cuentas administradoras abren,
-                        siguen y cierran incidentes al entrar a un equipo.
+                        {t('usuarios.incidentsTabHint')}
                       </p>
                     </div>
                   </div>
@@ -731,76 +795,91 @@ export default function Usuarios() {
 
             {(isAdmin || form.category === 'user') && (
               <p className="text-xs text-muted-foreground rounded-md border bg-muted/40 px-3 py-2">
-                Los equipos no se escriben aquí (evita IMEI ajenos). Asigne grupos o
-                equipos en Administración → Asignaciones
-                {isAdmin ? ` · Cuota: ${managedCount}/${quotaMax}` : ''}.
-                {isSuper
-                  ? ' Solo el superadmin define grupos e IMEI de flota.'
-                  : ''}
+                {t('usuarios.fleetHint', {
+                  quota: isAdmin
+                    ? t('usuarios.fleetHintAdmin', {
+                        used: managedCount,
+                        max: quotaMax,
+                      })
+                    : '',
+                })}
               </p>
             )}
 
-            <div className="rounded-md border p-3 space-y-3">
-              <div className="flex items-start gap-3">
-                <Checkbox
-                  id="puede-control-temp"
-                  checked={form.puedeControlTemperatura}
-                  disabled={
-                    !actorMayGrantPermission(currentUser, 'puedeControlTemperatura')
-                  }
-                  onCheckedChange={(v) =>
-                    setForm((f) => ({
-                      ...f,
-                      puedeControlTemperatura: v === true,
-                    }))
-                  }
-                />
-                <div className="grid gap-1 leading-none">
-                  <Label
-                    htmlFor="puede-control-temp"
-                    className="flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Thermometer className="h-3.5 w-3.5" />
-                    Control de temperaturas
-                  </Label>
-                  <p className="text-[11px] text-muted-foreground">
-                    Permite ver y usar el panel de control remoto (setpoint, defrost,
-                    stop) en equipos reefer TUNEL. Desactivado por defecto. Solo el
-                    superadmin (o un admin al que él se lo haya habilitado) puede
-                    otorgarlo.
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-start gap-3">
-                <Checkbox
-                  id="puede-analisis-telemetria"
-                  checked={form.puedeAnalisisTelemetria}
-                  disabled={
-                    !actorMayGrantPermission(currentUser, 'puedeAnalisisTelemetria')
-                  }
-                  onCheckedChange={(v) =>
-                    setForm((f) => ({
-                      ...f,
-                      puedeAnalisisTelemetria: v === true,
-                    }))
-                  }
-                />
-                <div className="grid gap-1 leading-none">
-                  <Label
-                    htmlFor="puede-analisis-telemetria"
-                    className="flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <LineChart className="h-3.5 w-3.5" />
-                    Análisis de telemetría
-                  </Label>
-                  <p className="text-[11px] text-muted-foreground">
-                    Activa el panel de análisis en el detalle del equipo (Listado).
-                    Misma regla: el admin no puede transferirlo si el superadmin no
-                    se lo otorgó.
-                  </p>
-                </div>
+            <div className="flex items-start gap-3 rounded-md border p-3">
+              <Checkbox
+                id="ver-listado-grupos"
+                checked={form.verListadoPorGrupos}
+                onCheckedChange={(v) =>
+                  setForm((f) => ({ ...f, verListadoPorGrupos: v === true }))
+                }
+              />
+              <div className="grid gap-1 leading-none">
+                <Label htmlFor="ver-listado-grupos" className="cursor-pointer">
+                  {t('usuarios.viewByGroups')}
+                </Label>
+                <p className="text-[11px] text-muted-foreground">
+                  {t('usuarios.viewByGroupsHint')}
+                </p>
               </div>
             </div>
+
+            {showSpecialPermissions && (
+              <div className="rounded-md border p-3 space-y-3">
+                {canGrantControl && (
+                  <div className="flex items-start gap-3">
+                    <Checkbox
+                      id="puede-control-temp"
+                      checked={form.puedeControlTemperatura}
+                      onCheckedChange={(v) =>
+                        setForm((f) => ({
+                          ...f,
+                          puedeControlTemperatura: v === true,
+                        }))
+                      }
+                    />
+                    <div className="grid gap-1 leading-none">
+                      <Label
+                        htmlFor="puede-control-temp"
+                        className="flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Thermometer className="h-3.5 w-3.5" />
+                        {t('usuarios.controlTemp')}
+                      </Label>
+                      <p className="text-[11px] text-muted-foreground">
+                        {t('usuarios.controlTempHint')}
+                      </p>
+                    </div>
+                  </div>
+                )}
+                {canGrantAnalisis && (
+                  <div className="flex items-start gap-3">
+                    <Checkbox
+                      id="puede-analisis-telemetria"
+                      checked={form.puedeAnalisisTelemetria}
+                      onCheckedChange={(v) =>
+                        setForm((f) => ({
+                          ...f,
+                          puedeAnalisisTelemetria: v === true,
+                        }))
+                      }
+                    />
+                    <div className="grid gap-1 leading-none">
+                      <Label
+                        htmlFor="puede-analisis-telemetria"
+                        className="flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <LineChart className="h-3.5 w-3.5" />
+                        {t('usuarios.analisisTelemetria')}
+                      </Label>
+                      <p className="text-[11px] text-muted-foreground">
+                        {t('usuarios.analisisTelemetriaHint')}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {error && <p className="text-sm text-red-600">{error}</p>}
           </div>

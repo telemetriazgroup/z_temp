@@ -36,7 +36,7 @@ import {
   TableRow,
 } from '../components/ui/table';
 import { Bell, CheckCircle2, AlertCircle, RefreshCw, BookOpen } from 'lucide-react';
-import { useT } from '../i18n';
+import { useLocale, useT } from '../i18n';
 
 const SIN_ASIGNAR = 'SIN ASIGNAR';
 
@@ -44,11 +44,11 @@ function deviceRowKey(d: DispositivoUltimoEstado): string {
   return d.codigo != null ? `${d.codigo}-${d.imei}` : d.imei;
 }
 
-function formatMomento(dateString: string | null): string {
+function formatMomento(dateString: string | null, locale: string): string {
   if (dateString == null) return '—';
   const date = new Date(dateString);
   if (Number.isNaN(date.getTime())) return '—';
-  return date.toLocaleString('es-PE', {
+  return date.toLocaleString(locale === 'en' ? 'en-US' : 'es-PE', {
     timeZone: 'America/Lima',
     year: 'numeric',
     month: '2-digit',
@@ -59,14 +59,10 @@ function formatMomento(dateString: string | null): string {
   });
 }
 
-function formatRango(alarm: DeviceAlarmEvent): string {
-  const desde = formatMomento(alarm.detectedAt);
-  if (alarm.clearedAt == null) return `Desde ${desde} hasta actualidad`;
-  return `Desde ${desde} hasta ${formatMomento(alarm.clearedAt)}`;
-}
-
 export default function Alarmas() {
   const t = useT();
+  const { locale } = useLocale();
+  const alarmLocale = locale === 'en' ? 'en' : 'es';
   const { user } = useAuth();
   const showTechnical = userCanManageUsers(user);
   const localNames = useMemo(() => readDeviceLocalNames(), []);
@@ -75,6 +71,20 @@ export default function Alarmas() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const formatRango = useCallback(
+    (alarm: DeviceAlarmEvent): string => {
+      const desde = formatMomento(alarm.detectedAt, locale);
+      if (alarm.clearedAt == null) {
+        return t('alarmas.periodUntilNow', { from: desde });
+      }
+      return t('alarmas.periodRange', {
+        from: desde,
+        to: formatMomento(alarm.clearedAt, locale),
+      });
+    },
+    [locale, t]
+  );
 
   const reload = useCallback(async () => {
     setError(null);
@@ -97,12 +107,12 @@ export default function Alarmas() {
         )
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Error al cargar alarmas');
+      setError(e instanceof Error ? e.message : t('alarmas.loadError'));
       setEvents(getDeviceAlarmEvents());
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [user, t]);
 
   useEffect(() => {
     reload();
@@ -146,19 +156,17 @@ export default function Alarmas() {
       <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-4">
         <div>
           <h1 className="text-3xl font-bold">{t('alarmas.title')}</h1>
-          <p className="text-gray-500 mt-1">
-            Eventos detectados desde telemetría. Si la misma alarma sigue llegando en cada trama, queda un solo registro: desde que empezó hasta actualidad.
-          </p>
+          <p className="text-gray-500 mt-1">{t('alarmas.subtitle')}</p>
         </div>
         <div className="flex gap-2">
           <Button variant="outline" onClick={reload} disabled={loading}>
             <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-            Actualizar
+            {t('common.update')}
           </Button>
           <Button variant="outline" asChild>
             <Link to="/catalogo-alarmas">
               <BookOpen className="h-4 w-4 mr-2" />
-              Catálogo
+              {t('alarmas.catalog')}
             </Link>
           </Button>
         </div>
@@ -178,7 +186,7 @@ export default function Alarmas() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-red-600">{activeLive.length}</div>
-            <p className="text-xs text-gray-500 mt-1">Equipos con alarma en telemetría</p>
+            <p className="text-xs text-gray-500 mt-1">{t('alarmas.activeNowHint')}</p>
           </CardContent>
         </Card>
         <Card>
@@ -188,7 +196,7 @@ export default function Alarmas() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{totalAlarmas}</div>
-            <p className="text-xs text-gray-500 mt-1">Historial local sincronizado</p>
+            <p className="text-xs text-gray-500 mt-1">{t('alarmas.totalRegisteredHint')}</p>
           </CardContent>
         </Card>
         <Card>
@@ -214,7 +222,7 @@ export default function Alarmas() {
       {activeLive.length > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Alarmas activas en equipos</CardTitle>
+            <CardTitle className="text-base">{t('alarmas.activeOnDevices')}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2">
             {activeLive.map((d) => {
@@ -236,6 +244,7 @@ export default function Alarmas() {
                         {showTechnical ? `${s.slot}: ` : ''}
                         {resolveAlarmDisplayLabel(null, s.code, {
                           technical: showTechnical,
+                          locale: alarmLocale,
                         })}
                       </Badge>
                     ))}
@@ -252,21 +261,22 @@ export default function Alarmas() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Estado</TableHead>
-                <TableHead>IMEI</TableHead>
-                <TableHead>Equipo</TableHead>
-                <TableHead>Código</TableHead>
-                <TableHead>{showTechnical ? 'Alarma (técnico)' : 'Mensaje'}</TableHead>
-                <TableHead>Periodo</TableHead>
-                <TableHead>Atendida</TableHead>
+                <TableHead>{t('alarmas.colStatus')}</TableHead>
+                <TableHead>{t('alarmas.colImei')}</TableHead>
+                <TableHead>{t('alarmas.colDevice')}</TableHead>
+                <TableHead>{t('alarmas.colCode')}</TableHead>
+                <TableHead>
+                  {showTechnical ? t('alarmas.colAlarmTech') : t('alarmas.message')}
+                </TableHead>
+                <TableHead>{t('alarmas.colPeriod')}</TableHead>
+                <TableHead>{t('alarmas.colAttended')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {events.length === 0 && !loading && (
                 <TableRow>
                   <TableCell colSpan={7} className="text-center text-muted-foreground py-8">
-                    No hay eventos registrados. Aparecerán cuando un dispositivo reporte{' '}
-                    <code>numero_alarma</code> distinto de 0.
+                    {t('alarmas.emptyEvents')}
                   </TableCell>
                 </TableRow>
               )}
@@ -280,7 +290,7 @@ export default function Alarmas() {
                 >
                   <TableCell>
                     {alarm.clearedAt == null ? (
-                      <Badge variant="destructive">Activa</Badge>
+                      <Badge variant="destructive">{t('alarmas.badgeActive')}</Badge>
                     ) : alarm.atendida ? (
                       <CheckCircle2 className="h-5 w-5 text-green-600" />
                     ) : (
@@ -294,6 +304,7 @@ export default function Alarmas() {
                     <span className={alarm.atendida ? 'text-gray-500' : 'font-medium'}>
                       {resolveAlarmDisplayLabel(alarm.catalogId, alarm.alarmCode, {
                         technical: showTechnical,
+                        locale: alarmLocale,
                       })}
                     </span>
                   </TableCell>
